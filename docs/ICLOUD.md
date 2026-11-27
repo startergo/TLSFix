@@ -886,3 +886,56 @@ device headers -- through the adapter's own exchange code, and prints whether Ap
 answered with a challenge, refused it with a status, or dropped it at the edge with a
 bare 503; the HTTP status, hsc and ec are in the system log. Build it like `gsa-diagnose`.
 Whether Apple then completes a sign-in remains a separate, live validation.
+
+## Safari iCloud sync on Mavericks
+
+Ported from Wowfunhappy's work of 2026-11-25. Safari 7's open tabs, bookmarks, Reading
+List and browsing history are bridged to their current iCloud containers. Other devices'
+tabs appear in Safari as native devices; local tabs are taken from Safari's own filtered
+device list, after its private-browsing checks, and encrypted before upload. Bookmarks and
+Reading List go through Safari's bookmark file lock and reload path; history through its
+native batch operations.
+
+Refresh is driven by Safari's own events -- tab save and show, bookmark save and reload,
+history changes, account changes -- with no polling timer. A per-user worker waits on
+notifications and calls into a small native bridge for the cryptographic parts. The worker
+is `aquatransport-cloudtabs` in `/usr/share/aquatransport/cloudtabs/`, the stock Python 2.7
+of 10.9 running scripts beside it; its job `org.aquatransport.cloudtabs.plist` is
+registered in the signed-in user's session by the bootstrap, which Safari and the iCloud
+pane run with `--user-features`. Safari's side is `aquatransport_safari.dylib`, loaded
+lazily by the engine once Safari's own framework is there to hook.
+
+**To start it:** Safari must be enabled for the current account in iCloud preferences.
+An account that is already signed in initializes by switching Safari off and on again
+there. The switch starts a setup helper, `aquatransport-cloudtabs-authorize`, which asks
+for the Apple ID password in a sheet attached to the pane and never writes outside
+`~/Library/Application Support/AquaTransport/CloudTabs` (mode 0700, files 0600). Where
+Apple asks for a two-factor code, the sheet asks for it next: Apple sends the code with
+its answer, as for the sign-in itself, and the password with the code on the end is
+accepted in the first sheet as well -- the helper is built from this adapter's module.
+Only scoped service credentials, Safari's service keys, merge state and UI caches are
+kept. Adding `disable-safari-cloudtabs` to `flags.txt` turns the whole bridge off.
+
+Three things differ from upstream's version, for whoever merges their tree again:
+
+- **The pane.** The switch is hooked only where `MMBookmarksService` runs. On the 10.9.5
+  machine that is the Internet Accounts pane's own service,
+  `com.apple.preferences.internetaccounts.remoteservice`, and nowhere else: upstream's
+  list of process names has the main pane process and an `icloud` service name, so on
+  that machine their hook would never have armed. The Internet Accounts name is in the
+  list here, and the lazy-load test runs under all three names.
+- **The setup helper's sign-in.** It includes this fork's `aquatransport_gsa.m`, so it
+  asks Apple the way this adapter does (above), not the way upstream's does.
+- **Removal.** The receipt-driven uninstaller removes the feature's files; its private
+  state, which holds credentials, goes with it for every user. The rest of what a user
+  keeps under `~/Library/Application Support/AquaTransport` is theirs and stays, where
+  upstream's uninstaller deletes the whole folder.
+
+**Validation.** `tools/test-safari.sh` runs every offline check on a 10.9 machine, on
+both Intel architectures, on synthetic data: the bookmark file merge and Reading List
+fields; the bookmark model, wire format, merge state and publication; history sync; the
+record formats and keys; the worker's HTTP framing through this fork's module; the
+prompt channel and real AppKit sheets; the per-user job's registration and its gates;
+the bridge's late loading into Safari and into the pane; and the native bridge's exports.
+It passes on the 10.9.5 machine with this build. What has not been seen yet is a live
+sync: tabs, bookmarks or history crossing between the 10.9 machine and another device.
