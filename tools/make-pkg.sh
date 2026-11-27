@@ -49,6 +49,7 @@ mkdir -p "$R/config"
 cp "$STAGE/aquatransport.dylib" "$STAGE/aquatransport_engine.dylib" "$R/"
 [ -f "$STAGE/aquatransport_gsa.dylib" ] && cp "$STAGE/aquatransport_gsa.dylib" "$R/"
 [ -f "$STAGE/aquatransport_maps.dylib" ] && cp "$STAGE/aquatransport_maps.dylib" "$R/"
+[ -f "$STAGE/aquatransport_safari.dylib" ] && cp "$STAGE/aquatransport_safari.dylib" "$R/"
 # The local Anisette generator rides with the GSA module, which is what talks to it: the
 # executable 0755 and its job definition 0644, as the Packages-app project lays them down.
 # Its launchd job is registered by the bootstrap from where the plist is installed, so
@@ -64,6 +65,26 @@ chmod 0644 "$R/"*.dylib
 chmod 0664 "$R/config/"*.txt
 [ -f "$R/aquatransport-anisette" ] && chmod 0755 "$R/aquatransport-anisette"
 [ -f "$R/org.aquatransport.anisette.plist" ] && chmod 0644 "$R/org.aquatransport.anisette.plist"
+# Safari's worker rides with the GSA module too: the Python the stock interpreter runs, the
+# entry script, its per-user job definition, the native bridge the Python calls, and the
+# setup helper. The job is registered per user by the bootstrap, so again nothing goes under
+# /Library/LaunchDaemons. Executables 0755; the rest 0644, as above.
+if [ -f "$STAGE/cloudtabs/aquatransport-cloudtabs-authorize" ]; then
+    mkdir -p "$R/cloudtabs"
+    cp "$STAGE/cloudtabs/aquatransport_cloudtabs_native.dylib" "$R/cloudtabs/"
+    cp "$STAGE/cloudtabs/"*.py "$R/cloudtabs/"
+    cp "$STAGE/cloudtabs/aquatransport-cloudtabs" "$STAGE/cloudtabs/aquatransport-cloudtabs-authorize" \
+       "$STAGE/cloudtabs/org.aquatransport.cloudtabs.plist" "$R/cloudtabs/"
+    chmod 0755 "$R/cloudtabs"
+    chmod 0644 "$R/cloudtabs/aquatransport_cloudtabs_native.dylib" "$R/cloudtabs/"*.py \
+               "$R/cloudtabs/org.aquatransport.cloudtabs.plist"
+    chmod 0755 "$R/cloudtabs/aquatransport-cloudtabs" "$R/cloudtabs/aquatransport-cloudtabs-authorize"
+    # The worker is a per-user job: this hands its registration to the signed-in user's
+    # session (postinstall calls the copy in the Scripts archive) and takes it out again
+    # (Uninstall.command calls the copy in the payload, before the receipt removes it).
+    cp "$REPO/packaging/safari-worker.sh" "$R/aquatransport-safari-worker"
+    chmod 0755 "$R/aquatransport-safari-worker"
+fi
 # The AirDrop runtime, present only when tools/build-airdrop.sh ran (it is invoked by
 # build-macos.sh): the adapter dylib, the socket-activated radio helpers it spawns, and
 # the bootstrap LaunchDaemon that starts the whole thing. Modes mirror the Packages-app
@@ -111,6 +132,8 @@ mkdir -p "$W/scripts"
 cp "$REPO/packaging/insert_dylib" "$W/scripts/"
 cp "$REPO/packaging/postinstall.sh" "$W/scripts/postinstall"
 cp "$REPO/packaging/preinstall.sh" "$W/scripts/preinstall"
+# Only when the payload carries Safari's worker; postinstall looks for it by this name.
+[ -f "$R/aquatransport-safari-worker" ] && cp "$REPO/packaging/safari-worker.sh" "$W/scripts/safari-worker.sh"
 chmod 0755 "$W/scripts/"*
 run_root chown -R root:wheel "$W/scripts"
 (cd "$W/scripts" && sudo pax -w -x cpio . > "$W/scripts.cpio")

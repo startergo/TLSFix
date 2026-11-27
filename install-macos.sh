@@ -66,7 +66,7 @@ install)
   # the stale-GSA prune below run, and publication is the final step, because a rename
   # inside one directory is the step that cannot leave a partial file behind.
   staged=""
-  for lib in aquatransport_gsa.dylib aquatransport_maps.dylib aquatransport_engine.dylib aquatransport.dylib; do
+  for lib in aquatransport_gsa.dylib aquatransport_maps.dylib aquatransport_safari.dylib aquatransport_engine.dylib aquatransport.dylib; do
     if [ -f "$SRC/$lib" ]; then
       cp "$SRC/$lib" "$LIBDIR/$lib.new"
       chown root:wheel "$LIBDIR/$lib.new"; chmod 0644 "$LIBDIR/$lib.new"
@@ -93,8 +93,10 @@ install)
   if [ -f "$SRC/aquatransport.dylib" ] && [ -f "$SRC/aquatransport_engine.dylib" ]; then
     [ -f "$SRC/aquatransport_gsa.dylib" ] || rm -f "$LIBDIR/aquatransport_gsa.dylib"
     [ -f "$SRC/aquatransport_maps.dylib" ] || rm -f "$LIBDIR/aquatransport_maps.dylib"
+    [ -f "$SRC/aquatransport_safari.dylib" ] || rm -f "$LIBDIR/aquatransport_safari.dylib"
     [ -f "$SRC/aquatransport-anisette" ] ||
       rm -f "$LIBDIR/aquatransport-anisette" "$LIBDIR/org.aquatransport.anisette.plist"
+    [ -f "$SRC/cloudtabs/aquatransport-cloudtabs-authorize" ] || rm -rf "$LIBDIR/cloudtabs"
   fi
   for lib in $staged; do
     mv -f "$LIBDIR/$lib.new" "$LIBDIR/$lib"
@@ -122,6 +124,16 @@ install)
     install -o root -g wheel -m 755 "$SRC/aquatransport-bootstrap" "$LIBDIR/"
     install -o root -g wheel -m 644 "$DIR/build/stage/Library/LaunchDaemons/org.aquatransport.bootstrap.plist" /Library/LaunchDaemons/
   fi
+  # Safari's worker: nothing here is mapped by a running process -- Safari loads its bridge
+  # lazily and the worker is started by its per-user job -- so these go in place.
+  if [ -f "$SRC/cloudtabs/aquatransport-cloudtabs-authorize" ]; then
+    install -d -o root -g wheel -m 755 "$LIBDIR/cloudtabs"
+    install -o root -g wheel -m 644 "$SRC/cloudtabs/aquatransport_cloudtabs_native.dylib" "$LIBDIR/cloudtabs/"
+    install -o root -g wheel -m 644 "$SRC/cloudtabs/"*.py "$LIBDIR/cloudtabs/"
+    install -o root -g wheel -m 644 "$SRC/cloudtabs/org.aquatransport.cloudtabs.plist" "$LIBDIR/cloudtabs/"
+    install -o root -g wheel -m 755 "$SRC/cloudtabs/aquatransport-cloudtabs" "$SRC/cloudtabs/aquatransport-cloudtabs-authorize" "$LIBDIR/cloudtabs/"
+    "$DIR/packaging/safari-worker.sh" register "$LIBDIR"
+  fi
   [ -f "$DYLIB" ] || { echo "no library at $DYLIB -- run ./build-macos.sh first"; exit 1; }
   [ -f "$ENGINE" ] || { echo "no engine at $ENGINE -- run ./build-macos.sh first"; exit 1; }
   # Seed each rule file from the shipped default when it is not already present, so a reinstall
@@ -137,7 +149,7 @@ install)
   # root:wheel because the library loads into root daemons.
   chown root:wheel "$LIBDIR" "$DYLIB" "$ENGINE"
   chmod 0755 "$LIBDIR"; chmod 0644 "$DYLIB" "$ENGINE"
-  for lib in aquatransport_gsa.dylib aquatransport_maps.dylib aquatransport_airdrop.dylib; do
+  for lib in aquatransport_gsa.dylib aquatransport_maps.dylib aquatransport_safari.dylib aquatransport_airdrop.dylib; do
     if [ -f "$LIBDIR/$lib" ]; then
       chown root:wheel "$LIBDIR/$lib"
       chmod 0644 "$LIBDIR/$lib"
@@ -179,10 +191,17 @@ uninstall)
   # them here would quietly revert that tuning on an uninstall/reinstall cycle. Remove what
   # the package owns; keep the config directory when it holds anything, and the directories
   # above it only when they are empty.
+  # Safari's worker is a per-user job in the signed-in user's own session; unload it there
+  # so it cannot restart against files that are about to go. Its private state holds service
+  # credentials, so that goes too, for every real user; the rest of what each user keeps
+  # under Application Support/AquaTransport is theirs and stays.
+  "$DIR/packaging/safari-worker.sh" unregister
   rm -f "$DYLIB" "$ENGINE" "$LIBDIR/aquatransport_gsa.dylib" "$LIBDIR/aquatransport_maps.dylib" \
+        "$LIBDIR/aquatransport_safari.dylib" \
         "$LIBDIR/aquatransport_airdrop.dylib" "$LIBDIR/aquatransport-bootstrap" \
         "$LIBDIR/aquatransport-anisette" "$LIBDIR/org.aquatransport.anisette.plist" \
         "$LIBDIR/insert_dylib" "$LIBDIR/aquatransport.sh" "$LIBDIR/uninstall.sh"
+  rm -rf "$LIBDIR/cloudtabs"
   launchctl unload /usr/share/aquatransport/airdrop/org.aquatransport.airdrop.plist 2>/dev/null || true
   launchctl unload /usr/share/aquatransport/org.aquatransport.anisette.plist 2>/dev/null || true
   launchctl unload /Library/LaunchDaemons/org.aquatransport.bootstrap.plist 2>/dev/null || true

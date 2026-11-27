@@ -177,7 +177,7 @@ fi
 # ---- 2. the dylib ----------------------------------------------------------
 echo "==> building aquatransport.dylib (min $MIN)"
 SRCS=("$DIR/src/aquatransport_engine.c" "$DIR/src/mac/aquatransport_hooks_mac.c" "$DIR/src/mac/aquatransport_config.c"
-      "$DIR/src/mac/aquatransport_airdrop.c" "$DIR/src/mac/aquatransport_maps.c" "$DIR/src/mac/aquatransport_rewrite.c" "$DIR/src/mac/aquatransport_trust_mac.c" "$DIR/src/mac/aquatransport_cfhook.c" "$DIR/deps/fishhook/fishhook.c")
+      "$DIR/src/mac/aquatransport_airdrop.c" "$DIR/src/mac/aquatransport_maps.c" "$DIR/src/mac/aquatransport_safari.c" "$DIR/src/mac/aquatransport_rewrite.c" "$DIR/src/mac/aquatransport_trust_mac.c" "$DIR/src/mac/aquatransport_cfhook.c" "$DIR/deps/fishhook/fishhook.c")
 OBJDIR="$BUILD/obj"; rm -rf "$OBJDIR"; mkdir -p "$OBJDIR"
 : > "$BUILD/nothing.exp"
 # The engine exports exactly one symbol: the URL-rewrite hook a patched WebKit resolves by name.
@@ -189,6 +189,35 @@ loader_slices=()
 gsa_slices=()
 maps_slices=()
 anisette_slices=()
+safari_slices=()
+cloudtabs_native_slices=()
+cloudtabs_authorize_slices=()
+# The bridge the Safari worker's Python calls into exports exactly these two; checked below
+# the way the engine's one export is.
+printf '_AQCloudTabsNativeCall\n_AQCloudTabsNativeFree\n' > "$BUILD/cloudtabs-native.exp"
+if [ "$GSA_OK" = 1 ]; then
+  # An executable that needs Lion-era Foundation (NSJSONSerialization and the like) can link
+  # against neither SDK: $SDK's Foundation predates those classes, and $GSA_SDK is trimmed and
+  # carries no C startup object. So the 10.7-era SDK is given one: a symlink farm of it with
+  # the crt objects copied in from $SDK, the overlay tools/gsa-selftest.sh builds for its
+  # probes. Only Safari's setup helper links through it; the generator needs nothing newer
+  # than $SDK and keeps to it.
+  EXEC_SYSROOT="$BUILD/exec-sysroot"
+  if [ ! -f "$EXEC_SYSROOT/usr/lib/crt1.10.6.o" ]; then
+    rm -rf "$EXEC_SYSROOT"; mkdir -p "$EXEC_SYSROOT/usr/lib"
+    for f in "$GSA_SDK"/*; do ln -s "$f" "$EXEC_SYSROOT/$(basename "$f")"; done
+    for f in "$GSA_SDK"/usr/*; do [ "$(basename "$f")" = lib ] || ln -s "$f" "$EXEC_SYSROOT/usr/$(basename "$f")"; done
+    # The startup objects are the one thing linked by path rather than symlinked: a symlink
+    # here would hand the copy below to the 10.7-era SDK's own file.
+    for f in "$GSA_SDK"/usr/lib/*; do
+      case "$(basename "$f")" in crt*.o|bundle1.o|dylib1*.o) continue ;; esac
+      ln -s "$f" "$EXEC_SYSROOT/usr/lib/$(basename "$f")"
+    done
+    for f in "$SDK"/usr/lib/crt*.o "$SDK"/usr/lib/bundle1.o "$SDK"/usr/lib/dylib1*.o; do
+      [ -f "$f" ] && cp "$f" "$EXEC_SYSROOT/usr/lib/"
+    done
+  fi
+fi
 for a in "${ARCHS[@]}"; do
   objs=()
   for src in "${SRCS[@]}"; do
@@ -273,6 +302,34 @@ for a in "${ARCHS[@]}"; do
       -framework Foundation -install_name /usr/share/aquatransport/aquatransport_maps.dylib \
       -Wl,-exported_symbols_list,"$BUILD/nothing.exp" -o "$mout"
     maps_slices+=("$mout")
+    # Safari's bridge rides with the GSA module too: its setup helper includes that module's
+    # source, and there is nothing for it to sync without an iCloud account. Three images:
+    # the module Safari itself loads (GC toolchain and SDK, as Maps); the native bridge the
+    # worker's Python calls (two exports, see cloudtabs-native.exp); and the setup helper,
+    # an executable, which needs more Foundation than the generator does and so links
+    # against the 10.7-era SDK with the startup objects added (EXEC_SYSROOT, above).
+    sfout="$OBJDIR/aquatransport_safari-$a.dylib"
+    "$GSA_CC" -arch "$a" -mmacosx-version-min=10.7 -isysroot "$GSA_SDK" -O2 -fPIC -fvisibility=hidden \
+      -fobjc-gc -Wall -Wno-deprecated-declarations -dynamiclib "$DIR/src/mac/cloudtabs/AQSafariTabs.m" \
+      "$OBJDIR/aquatransport_config-$a.o" -framework AppKit \
+      -install_name /usr/share/aquatransport/aquatransport_safari.dylib \
+      -Wl,-exported_symbols_list,"$BUILD/nothing.exp" -o "$sfout"
+    safari_slices+=("$sfout")
+    ctobj="$OBJDIR/aquatransport-cloudtabs-authorize-$a.o"
+    clang -arch "$a" -mmacosx-version-min=10.7 -isysroot "$GSA_SDK" -O2 -fvisibility=hidden \
+      -Wall -Wno-deprecated-declarations -I"$LS_OUT/include" \
+      -c "$DIR/src/mac/cloudtabs/authorize.m" -o "$ctobj"
+    ctout="$OBJDIR/aquatransport-cloudtabs-authorize-$a"
+    clang -arch "$a" -mmacosx-version-min=10.7 -isysroot "$EXEC_SYSROOT" "$ctobj" "$cobj" "$OBJDIR/aquatransport_config-$a.o" \
+      "$LS_OUT/lib/libcrypto.a" -framework Foundation -framework AppKit -framework IOKit -lz \
+      -Wl,-exported_symbols_list,"$BUILD/nothing.exp" -o "$ctout"
+    cloudtabs_authorize_slices+=("$ctout")
+    nativeout="$OBJDIR/aquatransport_cloudtabs_native-$a.dylib"
+    clang -arch "$a" -mmacosx-version-min=10.7 -isysroot "$GSA_SDK" -O2 -fvisibility=hidden -Wall -Wno-deprecated-declarations \
+      -I"$LS_OUT/include" -dynamiclib "$DIR/src/mac/cloudtabs/native.m" "$LS_OUT/lib/libcrypto.a" \
+      -framework Foundation -Wl,-exported_symbols_list,"$BUILD/cloudtabs-native.exp" \
+      -install_name /usr/share/aquatransport/cloudtabs/aquatransport_cloudtabs_native.dylib -o "$nativeout"
+    cloudtabs_native_slices+=("$nativeout")
   fi
   echo "    $a ok"
 done
@@ -335,6 +392,22 @@ if [ ${#anisette_slices[@]} -gt 0 ]; then
   chmod 0755 "$ST/aquatransport-anisette"
   cp "$DIR/src/mac/org.aquatransport.anisette.plist" "$ST/"
 fi
+if [ ${#safari_slices[@]} -gt 0 ]; then
+  # Safari's bridge is a GC image like Maps, so the linker gets the same repair.
+  lipo -create "${safari_slices[@]}" -output "$ST/aquatransport_safari.dylib"
+  restore_gc_bit "$ST/aquatransport_safari.dylib"
+  # The worker: its Python (the stock 10.9 interpreter runs it), the entry script run.sh is
+  # installed as, the per-user job definition, the native bridge and the setup helper. The
+  # bootstrap registers the job from where the plist is installed, as for the generator.
+  mkdir -p "$ST/cloudtabs"
+  lipo -create "${cloudtabs_native_slices[@]}" -output "$ST/cloudtabs/aquatransport_cloudtabs_native.dylib"
+  lipo -create "${cloudtabs_authorize_slices[@]}" -output "$ST/cloudtabs/aquatransport-cloudtabs-authorize"
+  chmod 0755 "$ST/cloudtabs/aquatransport-cloudtabs-authorize"
+  cp "$DIR/src/mac/cloudtabs/"*.py "$ST/cloudtabs/"
+  cp "$DIR/src/mac/cloudtabs/run.sh" "$ST/cloudtabs/aquatransport-cloudtabs"
+  chmod 0755 "$ST/cloudtabs/aquatransport-cloudtabs"
+  cp "$DIR/src/mac/cloudtabs/org.aquatransport.cloudtabs.plist" "$ST/cloudtabs/"
+fi
 
 # AirDrop is a separate Mavericks-only image, loaded after the C eligibility gate. It gets
 # the SDK chosen above: its bootstrap links an i386 slice, which the default SDK cannot do.
@@ -353,18 +426,18 @@ AQUATRANSPORT_SDK="$SDK" bash "$DIR/tools/build-airdrop.sh"
 #   Added in 10.7:  strndup strnlen getline getdelim memmem arc4random_buf
 #   Added in 10.12: getentropy clock_gettime clock_gettime_nsec_np
 echo "==> verifying"
-for img in aquatransport.dylib aquatransport_engine.dylib aquatransport_gsa.dylib aquatransport_maps.dylib aquatransport-anisette; do
+for img in aquatransport.dylib aquatransport_engine.dylib aquatransport_gsa.dylib aquatransport_maps.dylib aquatransport-anisette aquatransport_safari.dylib cloudtabs/aquatransport-cloudtabs-authorize; do
 # A build without the GC toolchain stages no GSA, Maps or Anisette image at all; verify what exists.
 [ -f "$ST/$img" ] || continue
 have=$(lipo -info "$ST/$img" | sed 's/.*://')
 echo "    $img architectures:$have"
 POST106='^_(strndup|strnlen|getline|getdelim|memmem|getentropy|clock_gettime|clock_gettime_nsec_np|arc4random_buf|dispatch_activate|os_unfair_lock_lock)$'
-# The engine and loader floor at $MIN; the GSA module and the Anisette generator floor at
-# 10.7 -- the module's loader gates on Darwin 11+ and the bootstrap registers the generator's
-# job on Lion and later -- so what Lion added (strndup, strnlen, getline, getdelim, memmem,
-# arc4random_buf) is legal there, and only the newer set is banned.
+# The engine and loader floor at $MIN; the GSA module, the Anisette generator and Safari's
+# bridge and helper floor at 10.7 -- the module's loader gates on Darwin 11+ and the bootstrap
+# registers the generator's job on Lion and later -- so what Lion added (strndup, strnlen,
+# getline, getdelim, memmem, arc4random_buf) is legal there, and only the newer set is banned.
 floor="$MIN"; banned="$POST106"
-[ "$img" = aquatransport_gsa.dylib ] || [ "$img" = aquatransport-anisette ] && {
+[ "$img" = aquatransport_gsa.dylib ] || [ "$img" = aquatransport-anisette ] || [ "$img" = aquatransport_safari.dylib ] || [ "$img" = cloudtabs/aquatransport-cloudtabs-authorize ] && {
   floor=10.7
   banned='^_(getentropy|clock_gettime|clock_gettime_nsec_np|dispatch_activate|os_unfair_lock_lock)$'
 }
@@ -391,6 +464,24 @@ if [ -f "$ST/aquatransport_maps.dylib" ]; then
   otool -arch x86_64 -ov "$ST/aquatransport_maps.dylib" | grep -q 'OBJC_IMAGE_SUPPORTS_GC' ||
     { echo "FATAL: maps module does not support Objective-C garbage collection"; exit 1; }
   echo "    Maps: GC-compatible, deployment target 10.9"
+fi
+if [ -f "$ST/aquatransport_safari.dylib" ]; then
+  otool -arch x86_64 -ov "$ST/aquatransport_safari.dylib" | grep -q 'OBJC_IMAGE_SUPPORTS_GC' ||
+    { echo "FATAL: Safari bridge does not support Objective-C garbage collection"; exit 1; }
+  echo "    Safari: GC-compatible, deployment target 10.7"
+fi
+if [ -f "$ST/cloudtabs/aquatransport_cloudtabs_native.dylib" ]; then
+  # The one image besides the engine that is allowed an export: the two entry points the
+  # worker's Python resolves by name. Nothing else, and nothing post-Lion imported.
+  native="$ST/cloudtabs/aquatransport_cloudtabs_native.dylib"
+  echo "    $(basename "$native") architectures:$(lipo -info "$native" | sed 's/.*://')"
+  for a in "${ARCHS[@]}"; do
+    exported=$("$NM" -arch "$a" -g "$native" 2>/dev/null | awk '/ (T|D|B|S) _/ {print $NF}' | sort)
+    [ "$exported" = "$(sort "$BUILD/cloudtabs-native.exp")" ] || { echo "FATAL: unexpected native CloudTabs exports ($a):"; printf '%s\n' "$exported" | sed 's/^/      /'; exit 1; }
+    bad=$("$NM" -arch "$a" -u "$native" 2>/dev/null | tr -d ' ' | grep -E '^_(getentropy|clock_gettime|clock_gettime_nsec_np|dispatch_activate|os_unfair_lock_lock)$' || true)
+    [ -z "$bad" ] || { echo "FATAL: native CloudTabs bridge $a imports symbols absent on 10.7:"; echo "$bad" | sed 's/^/      /'; exit 1; }
+  done
+  echo "    CloudTabs: two native bridge exports; OpenSSL symbols remain private"
 fi
 
 ls -lh "$ST/aquatransport.dylib" "$ST/aquatransport_engine.dylib" | awk '{print "    "$9": "$5}'

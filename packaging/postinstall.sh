@@ -26,6 +26,14 @@ if [ -d "$KEEP" ]; then
 	fi
 fi
 
+# Safari's worker is a per-user job, so it is handed to the signed-in user's own session;
+# the coordinator registers it only where that account has Safari sync set up. This runs
+# before the already-installed exit below: an upgrade over an existing install has just
+# replaced the worker's files, and the job is what starts the new ones.
+if [ -x "./safari-worker.sh" ]; then
+	./safari-worker.sh register "$DEST"
+fi
+
 if [[ -e "$SECURITY_BIN.original" ]]
 then
 	# Already installed

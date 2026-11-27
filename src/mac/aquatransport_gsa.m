@@ -67,6 +67,17 @@ static NSString *aq_base64(NSData *d) {
     int n = EVP_EncodeBlock([out mutableBytes], [d bytes], (int)[d length]);
     return [[[NSString alloc] initWithBytes:[out bytes] length:n encoding:NSASCIIStringEncoding] autorelease];
 }
+/* A request identifier, as Apple's own clients send with one. This adapter's exchange does
+ * not send it; the Safari setup helper, which includes this file, names a temporary file
+ * with it. */
+__attribute__((unused))
+static NSString *aq_request_uuid(void) {
+    CFUUIDRef uuid = CFUUIDCreate(NULL); if (!uuid) return nil;
+    CFStringRef value = CFUUIDCreateString(NULL, uuid); CFRelease(uuid);
+    if (!value) return nil;
+    NSString *result = [NSString stringWithString:[(NSString *)value uppercaseString]];
+    CFRelease(value); return result;
+}
 static NSString *aq_basic(NSString *user, NSString *password) {
     return [@"Basic " stringByAppendingString:aq_base64([[NSString stringWithFormat:@"%@:%@", user, password] dataUsingEncoding:NSUTF8StringEncoding])];
 }
@@ -599,6 +610,11 @@ static NSDictionary *aq_exchange(AQGSAProtocol *owner, NSMutableDictionary *payl
         syslog(LOG_NOTICE, "AquaTransport GrandSlam %s failed (HTTP %ld, hsc %ld, ec %ld)",
             [[payload objectForKey:@"o"] isEqual:@"init"] ? "init" : "complete", (long)[r statusCode],
             (long)aq_refusal_hsc, (long)aq_refusal_ec);
+#ifdef AQ_GSA_EXCHANGE_FAILURE
+        /* Optional diagnostic for the standalone Safari helper. Not compiled into the system
+         * sign-in adapter; it cannot change the exchange. */
+        AQ_GSA_EXCHANGE_FAILURE(r, status);
+#endif
         *error = aq_error(20, @"Apple rejected the GrandSlam exchange."); return nil;
     }
     return result;

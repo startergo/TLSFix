@@ -46,6 +46,9 @@
 #include <stdio.h>
 #include <unistd.h>
 #include <dlfcn.h>
+// Safari's tab, bookmark and history bridge (src/mac/aquatransport_safari.c): it decides
+// per process whether there is anything for it to do.
+void tf_safari_install(void);
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include "aquatransport_cfhook.h"
@@ -890,6 +893,7 @@ static void install_hooks(int tls_only) {
     if (!tls_only) {
         tf_airdrop_install();
         tf_maps_install();
+        tf_safari_install();
     }
 }
 
