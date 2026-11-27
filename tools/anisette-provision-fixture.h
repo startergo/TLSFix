@@ -40,6 +40,12 @@ static int fakeSync(uint64_t dsid, const void *server, uint32_t length, void **m
 - (void)startLoading {
     NSURLRequest *req = [self request]; adiRequests++;
     assert(adiRequests <= 3 && aq_adi_url([[req URL] absoluteString]));
+    /* Modes 11 to 13: the first, second or third request of the exchange goes unanswered,
+     * as when the transport fails before Apple says anything. */
+    if (adiRequests == adiMode - 10) {
+        [[self client] URLProtocol:self didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:kCFURLErrorNetworkConnectionLost userInfo:nil]];
+        return;
+    }
     assert(![req valueForHTTPHeaderField:@"Authorization"] && ![req valueForHTTPHeaderField:@"X-Apple-I-MD"]);
     assert([[req valueForHTTPHeaderField:@"X-Mme-Client-Info"] isEqual:aq_client_info()]);
     NSDictionary *result = nil; NSInteger status = 200;
@@ -147,6 +153,31 @@ static void testRoutingRecovery(void) {
     [NSURLProtocol unregisterClass:[AQProvisionFixture class]];
     memset(&AQADI, 0, sizeof AQADI); adiEraseFailure = 0;
     puts("PASS: missing/malformed routing repair, selected native record, shared reuse, pre-reset failures and cooldown (14 cases)");
+}
+
+/* No answer from Apple is not an attempt at Apple: there is no cooldown, and the next
+ * request tries the exchange again from its start. */
+static void testNoAnswer(void) {
+    AQADI.state = fakeState; AQADI.otp = fakeOTP; AQADI.start = fakeStart;
+    AQADI.finish = fakeFinish; AQADI.destroy = fakeDestroy; AQADI.dispose = fakeDispose; AQADI.erase = fakeErase;
+    [NSURLProtocol registerClass:[AQProvisionFixture class]];
+    for (int at = 1; at <= 3; at++) {
+        char path[] = "/tmp/aquatransport-noanswer.XXXXXX"; int fd = mkstemp(path); assert(fd >= 0); unlink(path);
+        adiState = -45061; adiMode = 10 + at; adiEraseFailure = 0;
+        adiRequests = adiStarts = adiFinishes = adiDestroys = adiOTPs = adiErases = 0;
+        NSError *error = nil;
+        assert(!aq_adi_headers(nil, @"fixture-device", fd, &error) && [error code] == 27);
+        assert(adiRequests == at && !adiOTPs && adiFinishes == 0 && adiDestroys == (at == 3 ? 1 : 0));
+        assert(![aq_adi_read(fd) objectForKey:@"lastAttempt"]);
+        adiRequests = adiStarts = adiFinishes = adiDestroys = adiOTPs = 0; adiMode = 0; error = nil;
+        assert(aq_adi_headers(nil, @"fixture-device", fd, &error) && !error);
+        assert(adiRequests == 3 && adiStarts == 1 && adiFinishes == 1 && !adiDestroys && adiOTPs == 1);
+        assert([[aq_adi_read(fd) objectForKey:@"routing"] isEqual:@"12345"] && ![aq_adi_read(fd) objectForKey:@"lastAttempt"]);
+        close(fd);
+    }
+    [NSURLProtocol unregisterClass:[AQProvisionFixture class]];
+    memset(&AQADI, 0, sizeof AQADI);
+    puts("PASS: an unanswered provisioning request is not an attempt: no cooldown, and the next request tries again (3 cases)");
 }
 
 static void testSynchronization(void) {

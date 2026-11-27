@@ -452,7 +452,13 @@ How it runs:
   generating headers is local and makes no request.
 - One machine-wide record, `/usr/share/aquatransport/state/anisette.plist`
   (root-owned, mode 0600), holds the hardware UUID, the routing value and the time
-  of the last provisioning attempt. A failed attempt waits 24 hours before another.
+  of the last provisioning attempt. An attempt that Apple answered with a failure waits 24
+  hours before another. One that got no answer at all is not counted, and the next request
+  tries again: a network that is not up yet at login fails that way, and so does the
+  generator's own first request when it reaches it before the framework is patched, as it
+  can in the second between a package's payload landing and its postinstall (seen
+  2026-11-27, when that one request held the machine out of iCloud until its record was
+  removed by hand).
 
 Account names, passwords, verification codes and service tokens never cross that
 socket.

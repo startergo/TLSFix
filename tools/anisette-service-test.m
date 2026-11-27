@@ -8,6 +8,7 @@ int main(void) {
     NSAutoreleasePool *pool = [NSAutoreleasePool new];
     testProvisioning();
     testRoutingRecovery();
+    testNoAnswer();
     testSynchronization();
     [pool drain]; return 0;
 }
