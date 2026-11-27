@@ -200,6 +200,7 @@ uninstall)
         "$LIBDIR/aquatransport_safari.dylib" \
         "$LIBDIR/aquatransport_airdrop.dylib" "$LIBDIR/aquatransport-bootstrap" \
         "$LIBDIR/aquatransport-anisette" "$LIBDIR/org.aquatransport.anisette.plist" \
+        "$LIBDIR/aquatransport-safari-worker" \
         "$LIBDIR/insert_dylib" "$LIBDIR/aquatransport.sh" "$LIBDIR/uninstall.sh"
   rm -rf "$LIBDIR/cloudtabs"
   launchctl unload /usr/share/aquatransport/airdrop/org.aquatransport.airdrop.plist 2>/dev/null || true
