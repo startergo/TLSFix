@@ -16,6 +16,8 @@ sudo launchctl unload /usr/share/aquatransport/airdrop/org.aquatransport.airdrop
 # The local Anisette generator's job is socket-activated and exits when idle; unloading
 # it here only spares a reboot from carrying a job whose files are about to go.
 sudo launchctl unload /usr/share/aquatransport/org.aquatransport.anisette.plist 2>/dev/null || true
+# By label as well: on 10.9.5 the unload by path left this job loaded (2026-11-27).
+sudo launchctl remove org.aquatransport.anisette 2>/dev/null || true
 # Safari's worker is a per-user job in the signed-in user's own session: take it out there,
 # and remove the feature's private state, which holds service credentials. The helper that
 # does it is part of the payload, so it is still here; the receipt removes it with the rest.

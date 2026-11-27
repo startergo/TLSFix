@@ -203,7 +203,11 @@ uninstall)
         "$LIBDIR/insert_dylib" "$LIBDIR/aquatransport.sh" "$LIBDIR/uninstall.sh"
   rm -rf "$LIBDIR/cloudtabs"
   launchctl unload /usr/share/aquatransport/airdrop/org.aquatransport.airdrop.plist 2>/dev/null || true
+  # By label as well as by path: on 10.9.5 the unload by path left the generator's job loaded
+  # (2026-11-27), and a job left loaded starts the new executable the moment a reinstall puts
+  # it back -- which can be before the framework is patched.
   launchctl unload /usr/share/aquatransport/org.aquatransport.anisette.plist 2>/dev/null || true
+  launchctl remove org.aquatransport.anisette 2>/dev/null || true
   launchctl unload /Library/LaunchDaemons/org.aquatransport.bootstrap.plist 2>/dev/null || true
   rm -f /Library/LaunchDaemons/org.aquatransport.bootstrap.plist
   rm -rf "$LIBDIR/airdrop"
