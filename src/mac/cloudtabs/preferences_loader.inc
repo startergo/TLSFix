@@ -70,6 +70,10 @@ static void preferences_image(const struct mach_header *header,intptr_t slide) {
 static void safari_preferences_install(void) {
     struct utsname os;
     const char *process=getprogname();
+    /* On Mavericks the service switch runs in the Internet Accounts pane's own service: on
+     * 10.9.5 AOSUI.framework, where MMBookmarksService lives, was mapped in
+     * com.apple.preferences.internetaccounts.remoteservice and nowhere else. Upstream reached
+     * the same list from its Internet Accounts pane work (2026-12-03). */
     if(!process || (strcmp(process,"System Preferences") &&
                     strcmp(process,"com.apple.preferences.icloud.remoteservice") &&
                     strcmp(process,"com.apple.preferences.internetaccounts.remoteservice")) ||

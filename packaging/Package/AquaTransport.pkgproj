@@ -936,7 +936,7 @@
 													<key>PATH_TYPE</key>
 													<integer>1</integer>
 													<key>PERMISSIONS</key>
-													<integer>420</integer>
+													<integer>493</integer>
 													<key>TYPE</key>
 													<integer>3</integer>
 													<key>UID</key>
@@ -1499,6 +1499,8 @@
 				</dict>
 				<key>PREINSTALL_PATH</key>
 				<dict>
+					<key>PATH</key>
+					<string>../preinstall.sh</string>
 					<key>PATH_TYPE</key>
 					<integer>1</integer>
 				</dict>
@@ -1547,7 +1549,7 @@
 				<key>USE_HFS+_COMPRESSION</key>
 				<false/>
 				<key>VERSION</key>
-				<string>2026.12.08</string>
+				<string>2026.12.26</string>
 			</dict>
 			<key>TYPE</key>
 			<integer>0</integer>
@@ -2055,7 +2057,7 @@
 				<key>USE_HFS+_COMPRESSION</key>
 				<false/>
 				<key>VERSION</key>
-				<string>2026.12.08</string>
+				<string>2026.12.26</string>
 			</dict>
 			<key>TYPE</key>
 			<integer>0</integer>
@@ -2171,8 +2173,20 @@
 
 New Certificates:
 • Amazon Root CA 1
-• Amazon Root CA 4• DigiCert Global Root G2• DigiCert Global Root G3
-• GlobalSign R6• GlobalSign Root R46• GTS Root R1• GTS Root R4• HARICA TLS RSA Root CA 2021• ISRG Root X1• ISRG Root X2• Sectigo Public Server Authentication Root R46• SSL.com EV Root Certification Authority RSA R2• USERTrust ECC Certification Authority• USERTrust RSA Certification Authority
+• Amazon Root CA 4
+• DigiCert Global Root G2
+• DigiCert Global Root G3
+• GlobalSign R6
+• GlobalSign Root R46
+• GTS Root R1
+• GTS Root R4
+• HARICA TLS RSA Root CA 2021
+• ISRG Root X1
+• ISRG Root X2
+• Sectigo Public Server Authentication Root R46
+• SSL.com EV Root Certification Authority RSA R2
+• USERTrust ECC Certification Authority
+• USERTrust RSA Certification Authority
 
 Distrusted Certificates:
 • EM DV TLS CA - G3B (AAA cross-signed)
@@ -2182,8 +2196,12 @@ Distrusted Certificates:
 • EM OV TLS CA - G3B (AAA cross-signed)
 • EM OV TLS CA - G3C (AAA cross-signed)
 • Chambers of Commerce Root
-• Chambers of Commerce Root - 2008• Global Chambersign Root
-• Global Chambersign Root - 2008• StartCom Certification Authority (SHA-1)• StartCom Certification Authority (SHA-256)• StartCom Certification Authority G2</string>
+• Chambers of Commerce Root - 2008
+• Global Chambersign Root
+• Global Chambersign Root - 2008
+• StartCom Certification Authority (SHA-1)
+• StartCom Certification Authority (SHA-256)
+• StartCom Certification Authority G2</string>
 									</dict>
 								</array>
 								<key>OPTIONS</key>

@@ -101,11 +101,11 @@ int main(int argc,char **argv) { @autoreleasepool {
   NSString *password=secret(@"Enter your password to use iCloud with Safari.",[NSString stringWithFormat:@"Verify the Apple ID password for %@.",user],YES);
   if(!password) { puts("Authorization cancelled."); return 3; }
   AQIncorrectCredentials=NO;
-  error=nil; session=aq_login(nil,[user lowercaseString],password,nil,NO,&error); password=nil;
+  error=nil; session=aq_login(nil,[user lowercaseString],password,&error); password=nil;
   if(!session && [error code]==401) {
    NSString *code=secret(@"Two-Factor Authentication",@"A message with a verification code has been sent to your devices. Enter the code to continue.",NO);
    if(!code) { puts("Verification cancelled."); return 3; }
-   error=nil; session=aq_login(nil,[user lowercaseString],code,nil,NO,&error);
+   error=nil; session=aq_login(nil,[user lowercaseString],code,&error);
   }
   if(!session) {
    printf("Sign-in failed: code=%ld\n",(long)[error code]); fflush(stdout);

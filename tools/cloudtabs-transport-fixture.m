@@ -2,45 +2,21 @@
 #include "../src/mac/cloudtabs/authorize.m"
 #undef main
 #include <assert.h>
-#import <objc/runtime.h>
-static NSData *AQSessionPending;
-static id AQSessionHeaders(id self,SEL selector,id owner,NSError **error) {
-    return @{ @"X-Apple-MD-M":@"fixture-machine", @"X-Apple-MD":@"fixture-otp",
-        @"X-Apple-I-MD-RINFO":@"12345", @"device":@"00000000-0000-4000-8000-000000000001" };
-}
-static id AQSessionLoad(id self,SEL selector,NSData *key,id owner,NSError **error) {
-    assert([key length]==AQ_PENDING_KEY_LENGTH);return AQSessionPending;
-}
-static BOOL AQSessionRemove(id self,SEL selector,NSData *key,id owner,NSError **error) {
-    assert([key length]==AQ_PENDING_KEY_LENGTH);AQSessionPending=nil;return YES;
-}
-static void AQInstallClassMethod(Class cls,SEL selector,IMP implementation) {
-    Method method=class_getClassMethod(cls,selector);assert(method);method_setImplementation(method,implementation);
-}
-static void AQTestRestartSession(void) {
-    Class anisette=NSClassFromString(@"AQCloudTabsNativeAnisette");assert(anisette);
-    AQInstallClassMethod(anisette,@selector(headersForOwner:error:),(IMP)AQSessionHeaders);
-    AQInstallClassMethod(anisette,@selector(pendingForKey:owner:error:),(IMP)AQSessionLoad);
-    AQInstallClassMethod(anisette,@selector(removePendingForKey:owner:error:),(IMP)AQSessionRemove);
-    NSDictionary *pending=@{ @"identity":@"fixture-identity",
-        @"device":@"00000000-0000-4000-8000-000000000001", @"adsid":@"12345",
-        @"DsPrsId":@"67890", @"passwordLength":@17,
-        @"expires":[NSDate dateWithTimeIntervalSinceNow:60] };
-    AQSessionPending=[aq_encode(pending) retain];
-    NSError *error=nil;
-    NSDictionary *session=aq_login(nil,@"test@example.invalid",@"123456",nil,NO,&error);
-    if(error) fprintf(stderr,"restart session error %ld: %s\n",(long)error.code,error.localizedDescription.UTF8String);
-    assert(!error);
-    assert([[session objectForKey:@"adsid"] isEqual:@"12345"]);
-    assert([[session objectForKey:@"DsPrsId"] isEqual:@"67890"]);
-    assert([[[[session objectForKey:@"t"] objectForKey:@"com.apple.gs.idms.pet"] objectForKey:@"token"] isEqual:@"fake-pet"]);
+/* Upstream's fixture here completes a code-only sign-in from a pending session its broker
+ * retained for a replacement process (schmonz, 2026-12-01). This fork's adapter keeps the
+ * challenge in the process that asked for it (docs/ICLOUD.md), so what is checked instead is
+ * what the helper makes of a completed session: the account identifiers it saves for the
+ * worker, and their validation -- a DsPrsId that is not a short run of digits is refused. */
+static void AQTestCredentials(void) {
+    NSDictionary *session=@{ @"adsid":@"12345", @"DsPrsId":@67890,
+        @"t":@{@"com.apple.gs.idms.pet":@{@"token":@"fake-pet"}} };
     NSDictionary *credentials=AQCloudTabsCredentials(session,@"39949667");
     assert([[credentials objectForKey:@"pet"] isEqual:@"fake-pet"]);
     assert([[credentials objectForKey:@"adsid"] isEqual:@"12345"]);
     assert([[credentials objectForKey:@"dsid"] isEqual:@"67890"]);
     assert([[credentials objectForKey:@"localAccountDSID"] isEqual:@"39949667"]);
     assert(!AQCloudTabsCredentials(@{@"adsid":@"12345",@"DsPrsId":@"not-a-dsid",@"t":[session objectForKey:@"t"]},@"39949667"));
-    [AQSessionPending release];AQSessionPending=nil;
+    assert(!AQCloudTabsCredentials(session,@"not-a-dsid"));
 }
 @interface AQTransportFixture : NSURLProtocol @end
 @implementation AQTransportFixture
@@ -71,6 +47,6 @@ int main(int argc,char **argv) { @autoreleasepool {
     AQObserveLoginFailure(ok,@{@"ec":@(-22421),@"hsc":@401});assert(AQIncorrectCredentials);
     AQObserveLoginFailure(unavailable,@{});assert(!AQIncorrectCredentials);
     [NSURLProtocol registerClass:[AQTransportFixture class]];
-    AQTestRestartSession();
+    AQTestCredentials();
     return AQCloudTabsAuthMain(argc,argv);
 } }

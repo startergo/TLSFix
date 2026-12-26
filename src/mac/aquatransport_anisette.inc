@@ -151,6 +151,10 @@ static BOOL aq_adi_url(NSString *s) {
         (![u port] || [[u port] intValue] == 443) && ![u user] && ![u password] && ![u query] && ![u fragment] &&
         [[u path] hasPrefix:@"/grandslam/"];
 }
+/* No response object came back: the transport failed or timed out before Apple said
+ * anything. Kept apart from everything Apple answered, because aq_adi_headers does not
+ * count it as an attempt. */
+#define AQ_ADI_NO_ANSWER 27
 static NSDictionary *aq_adi_request(AQGSAProtocol *owner, NSString *url, NSDictionary *payload, NSString *device, NSError **error) {
     if (!aq_adi_url(url)) { *error = aq_error(15, @"Apple returned an invalid device provisioning URL."); return nil; }
     NSMutableURLRequest *req = aq_apple_request(url, [NSDictionary dictionaryWithObjectsAndKeys:
@@ -163,6 +167,11 @@ static NSDictionary *aq_adi_request(AQGSAProtocol *owner, NSString *url, NSDicti
     }
     NSHTTPURLResponse *response = nil;
     NSData *data = aq_send(owner, req, &response, error);
+    if (!data && !response) {
+        *error = aq_error(AQ_ADI_NO_ANSWER, *error ? [*error localizedDescription] :
+            @"No answer from Apple to the device provisioning request.");
+        return nil;
+    }
     if (!data) return nil;
     NSDictionary *result = aq_plist(data);
     if ([response statusCode] != 200 || !result) { *error = aq_error(15, @"Apple device provisioning failed."); return nil; }
@@ -236,7 +245,23 @@ static NSDictionary *aq_adi_headers(AQGSAProtocol *owner, NSString *device, int 
         if (!aq_adi_save(fd, record)) { *error = aq_error(14, @"Could not save the device provisioning attempt."); return nil; }
         if (repair) syslog(LOG_NOTICE, "AquaTransport repairing missing device routing through native provisioning (adapter 18)");
         routing = aq_adi_provision(owner, device, fd, record, repair, error);
-        if (!routing) return nil;
+        if (!routing) {
+            /* An attempt Apple never saw gets its record back. On 2026-11-27 the generator's
+             * first request after a reinstall reached it in the second between the payload
+             * landing and the framework being patched; the system's own stack could not make
+             * the handshake to gsa.apple.com, and that one unanswered request held the
+             * machine out of iCloud for a day. A network that is not up yet at login fails
+             * the same way. What Apple answered still waits. */
+            /* aq_send now reports a response it received even when the body failed, so
+             * this is an attempt Apple truly never saw -- and only those get the record
+             * back (PR #5 review, 2026-12-26). */
+            if (*error && [*error code] == AQ_ADI_NO_ANSWER && [record objectForKey:@"lastAttempt"]) {
+                [record removeObjectForKey:@"lastAttempt"];
+                if (!aq_adi_save(fd, record))
+                    syslog(LOG_ERR, "AquaTransport could not clear the device provisioning attempt in its record; the next attempt waits 24 hours (adapter 18)");
+            }
+            return nil;
+        }
         [record removeObjectForKey:@"lastAttempt"];
         if (!aq_adi_save(fd, record)) { *error = aq_error(14, @"Could not complete local device provisioning metadata."); return nil; }
     }

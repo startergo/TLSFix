@@ -122,6 +122,8 @@ static void hardwareAvailable(xpc_object_t event) {
 }
 
 int main(int argc,char **argv) { @autoreleasepool {
+    // Safari's worker is a per-user job: Safari and the iCloud pane run this coordinator
+    // in their own GUI session for it, and it never gets as far as the boot work below.
     if(argc==2 && !strcmp(argv[1],"--user-features")) return loadUserFeatures()?0:1;
     if(argc==3 && !strcmp(argv[1],"--safari-prepare")) return cloudTabsServiceAction(YES,argv[2]);
     if(argc==2 && !strcmp(argv[1],"--safari-disable")) return cloudTabsServiceAction(NO,NULL);

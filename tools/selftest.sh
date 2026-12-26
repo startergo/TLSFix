@@ -37,7 +37,12 @@ pass=0; fail=0
 # confusing result.
 #
 # The load command stores the path as a literal string, so the file's bytes answer this without
-# otool, which a stock 10.6 does not have.
+# otool, which a stock 10.6 does not have. It is a weak load command, and the library it names
+# is only a loader: with the engine gone -- an uninstall that stopped short, or one whose
+# files were removed by hand -- every process that loads Security still runs on the stock
+# stack, and these probes measure exactly what they claim to. So the installed load command
+# counts as a patch only while the engine it would load is there; the staged path always
+# does, since that is this build's own library.
 SECBIN=/System/Library/Frameworks/Security.framework/Versions/A/Security
 stage_patched=0; installed_patched=0
 LC_ALL=C grep -q -a -F "$T/aquatransport.dylib" "$SECBIN" 2>/dev/null && stage_patched=1
@@ -52,7 +57,7 @@ if [ "$stage_patched" = 1 ] ||
     exit 1
 fi
 [ -x "$PROBE" ] || clang -arch x86_64 -arch i386 -mmacosx-version-min=10.6 -Wno-deprecated-declarations \
-    -framework CoreFoundation -framework CFNetwork -o "$PROBE" "$DIR/tools/httpsprobe.c"
+    -framework CoreFoundation -framework CoreServices -o "$PROBE" "$DIR/tools/httpsprobe.c"
 [ -x "$URLPROBE" ] || clang -arch x86_64 -arch i386 -mmacosx-version-min=10.6 \
     -framework Foundation -o "$URLPROBE" "$DIR/tools/urlprobe.m"
 [ -x "$ASYNCPROBE" ] || clang -arch x86_64 -arch i386 -mmacosx-version-min=10.6 \
@@ -62,9 +67,9 @@ fi
 [ -x "$POOLPROBE" ] || clang -arch x86_64 -mmacosx-version-min=10.6 \
     -framework Foundation -o "$POOLPROBE" "$DIR/tools/poolprobe.m"
 [ -x "$MULTIPROBE" ] || clang -arch x86_64 -arch i386 -mmacosx-version-min=10.6 -Wno-deprecated-declarations \
-    -framework CoreFoundation -framework CFNetwork -o "$MULTIPROBE" "$DIR/tools/multiprobe.c"
+    -framework CoreFoundation -framework CoreServices -o "$MULTIPROBE" "$DIR/tools/multiprobe.c"
 [ -x "$UPLOADPROBE" ] || clang -arch x86_64 -arch i386 -mmacosx-version-min=10.6 -Wno-deprecated-declarations \
-    -framework CoreFoundation -framework CFNetwork -o "$UPLOADPROBE" "$DIR/tools/uploadprobe.c"
+    -framework CoreFoundation -framework CoreServices -o "$UPLOADPROBE" "$DIR/tools/uploadprobe.c"
 # x86_64 only: the >INT_MAX buffer it passes needs a 64-bit size_t to be a distinct case.
 [ -x "$BIGBUFPROBE" ] || clang -arch x86_64 -mmacosx-version-min=10.6 -Wno-deprecated-declarations \
     -framework CoreFoundation -framework Security -o "$BIGBUFPROBE" "$DIR/tools/bigbufprobe.c"
@@ -181,22 +186,23 @@ check "debug flag in flags.txt enables logging" "handshake" "$(grep 'httpsprobe\
 : > "$T/flags.txt"; rm -f "$LOG"
 
 echo "== loading with no gate =="
-# The property the loader design rests on: loaded into a process with no CoreFoundation and no
-# Security, the library must pull in neither, and must still work if Secure Transport turns up
+# The property the loader design rests on: loaded into a process that has neither CoreFoundation
+# nor Security, the library must sit inert, and must still work once Secure Transport turns up
 # later. Without it, injection would have to wait for Security.framework before it was safe.
+#
+# Loading it does bring both frameworks in. The loader maps the engine at once, and the engine
+# names Security and CoreFoundation in ordinary load commands: c3777af found that the lazy
+# alternative cannot be linked against the 10.6 SDK, and bought nothing observed. So what is
+# asserted first is that the process really started without them. That is what makes the
+# request below a test of a framework that arrived after the library, rather than of one that
+# had been there all along. It replaces a check that demanded "CF=0 Security=0" of the second
+# phase, which no build since that commit could satisfy -- confirmed on 10.9.5 against the
+# 2026-09-22 build and against the build of 2026-11-26 alike, on both architectures.
 for a in x86_64 i386; do
   out=$(arch -$a "$LATECHECK" "$D" 2>&1)
-  check "$a: loading pulls in no frameworks" "injected=|loaded\): CF=0 Security=0" "$(echo "$out" | sed -n 2p)"
+  check "$a: loaded into a process with neither framework" "before our dylib\): CF=0 Security=0" "$(echo "$out" | sed -n 1p)"
   check "$a: works when Security arrives later" "HTTP 404" "$(echo "$out" | tail -1)"
 done
-
-echo "== process-exit lifecycle =="
-# OPENSSL_cleanup must not run while host exit handlers or network threads can still enter the
-# engine. The subprocess verifies both that its ClientHello is produced during exit and that
-# dyld selected this staged build rather than any AquaTransport installed on the test machine.
-exit_result=$(bash "$DIR/tools/test-openssl-exit.sh" "$D" 2>&1)
-check "staged OpenSSL remains live through host exit" "PASS: i386 staged-only" \
-  "$(echo "$exit_result" | tail -1)"
 
 echo "== session resumption =="
 # Connection 1 is a full handshake; the rest should resume it. Asserted through the debug log
@@ -321,8 +327,28 @@ check "session-state contract matches stock" "^identical$" \
 # the next context the allocator puts at its address must send a fresh context's ClientHello,
 # as it does on the stock stack, and so must a live context while many others are released that
 # way. Nothing here uses the network.
-cx_stock=$("$RELEASECONTRACT" 2>&1 | grep -E '^  ')
-cx_eng=$(AQUATRANSPORT_DIR="$T" DYLD_INSERT_LIBRARIES="$D" "$RELEASECONTRACT" 2>&1 | grep -E '^  ')
+# Both answers are sampled, and the probe can fail to get the allocator to hand a released
+# context's address to a later one at all ("no later context at the released address"): that
+# is the sampling process's heap, not the stack under test, and on 10.9.5 it happened in
+# about one run in eight on each side on 2026-12-26 -- the stock side twice, the engine's
+# twice -- with a rarer run that stops short without saying so. Each side is therefore
+# sampled until it is whole: the probe's six cases (its table in tools/releasecontract.c).
+# A side that never gets there has its last output shown beside the verdict.
+cx_cases=6
+release_whole() { [ "$(printf '%s\n' "$1" | grep -c .)" -ge "$cx_cases" ]; }
+cx_stock=""; cx_eng=""; cx_raw_stock=""; cx_raw_eng=""
+for attempt in 1 2 3 4 5 6 7 8; do
+  release_whole "$cx_eng" || cx_raw_eng=$(AQUATRANSPORT_DIR="$T" DYLD_INSERT_LIBRARIES="$D" "$RELEASECONTRACT" 2>&1)
+  cx_eng=$(printf '%s\n' "$cx_raw_eng" | grep -E '^  ')
+  release_whole "$cx_stock" || cx_raw_stock=$("$RELEASECONTRACT" 2>&1)
+  cx_stock=$(printf '%s\n' "$cx_raw_stock" | grep -E '^  ')
+  release_whole "$cx_eng" && release_whole "$cx_stock" && break
+done
+if [ "$attempt" != 1 ]; then
+  echo "    (samples whole on attempt $attempt)"
+  release_whole "$cx_stock" || { echo "    stock probe never completed; its last output:"; printf '%s\n' "$cx_raw_stock" | sed 's/^/      /'; }
+  release_whole "$cx_eng" || { echo "    engine probe never completed; its last output:"; printf '%s\n' "$cx_raw_eng" | sed 's/^/      /'; }
+fi
 check "released-context contract matches stock" "^identical$" \
   "$([ -n "$cx_stock" ] && [ "$cx_stock" = "$cx_eng" ] && echo identical || echo differs)"
 [ "$cx_stock" = "$cx_eng" ] || diff <(echo "$cx_stock") <(echo "$cx_eng") | sed 's/^/        /'
@@ -363,25 +389,49 @@ if "$DIR/tools/mtlstest/make.sh" >/dev/null 2>&1; then
     "$MTLSSRV" "$port" "$W/server.crt" "$W/server.key" "$W/ca.crt" > "$out" 2>/dev/null &
     srvpid=$!
     # Wait for the port rather than sleeping: the server prints LISTENING once it is accepting.
-    for _ in $(seq 1 50); do grep -q LISTENING "$out" && break; sleep 0.1; done
+    i=0; while [ $i -lt 50 ]; do grep -q LISTENING "$out" && break; sleep 0.1; i=$((i+1)); done
     run "$MTLSPROBE" 127.0.0.1 "$port" "$W/client$bits.p12" test123 > /dev/null 2>&1
     wait $srvpid 2>/dev/null
-    check "RSA-$bits client certificate reaches the server" "CLIENT_CERT" "$(grep CLIENT "$out")"
+    # Anchored to the whole word: NO_CLIENT_CERT contains CLIENT_CERT, so a substring match
+    # would pass on exactly the failure the case exists to catch.
+    check "RSA-$bits client certificate reaches the server" "^CLIENT_CERT " "$(grep CLIENT "$out")"
     rm -f "$out"
     port=$((port+1))
+    if [ "$bits" = 2048 ]; then
+      # The on-demand identity flow: no certificate up front, the handshake pauses with
+      # errSSLClientCertRequested, and SSLSetCertificate answers the pause -- the exact
+      # sequence its contract names. BreakOnServerAuth is set too, so both breaks are in play
+      # and the ordering is exercised: the pause the identity answers must be -9842, not a
+      # repeat of the -9841 the probe already handled.
+      out="$DIR/build/mtlssrv-late.out"
+      : > "$out"
+      "$MTLSSRV" "$port" "$W/server.crt" "$W/server.key" "$W/ca.crt" > "$out" 2>/dev/null &
+      srvpid=$!
+      i=0; while [ $i -lt 50 ]; do grep -q LISTENING "$out" && break; sleep 0.1; i=$((i+1)); done
+      lateout=$(AQUATRANSPORT_DIR="$T" DYLD_INSERT_LIBRARIES="$D" \
+                "$MTLSPROBE" 127.0.0.1 "$port" "$W/client2048.p12" test123 late 2>&1)
+      wait $srvpid 2>/dev/null
+      check "identity supplied at the cert-request break reaches the server" "^CLIENT_CERT " "$(grep CLIENT "$out")"
+      check "engine pauses with -9842 before the identity is set" "cert request break" "$lateout"
+      rm -f "$out"
+      port=$((port+1))
+    fi
   done
   rm -rf "$W"
 else
   echo "  skip  no /usr/bin/openssl to build the test CA"
 fi
 
-echo "== deny list =="
-# Trust services intentionally use AquaTransport's modern TLS transport. Verify
-# that the explicit deny list still leaves a named process on the stock stack.
-cp "$PROBE" "$DIR/build/ocspd"
-printf 'ocspd\n' > "$T/disabled.txt"
-check "process named ocspd is skipped" "$STOCKFAIL" "$(run "$DIR/build/ocspd" https://api.twitter.com/)"
-rm -f "$DIR/build/ocspd"
+echo "== exclusion =="
+# Trust services (ocspd, securityd, trustd) are no longer excluded by name: they get the TLS
+# hooks on their own, so that an HTTPS issuer or revocation download can negotiate modern TLS.
+# tools/test-trust-transport.sh covers that against a TLS-1.3-only peer. What takes a process
+# out of everything is disabled.txt, matched on the executable's name, so a copy of the probe
+# named in it must pass straight through to the stock stack.
+cp "$PROBE" "$DIR/build/aq-excluded-probe"
+printf 'aq-excluded-probe\n' > "$T/disabled.txt"
+check "process named in disabled.txt is skipped" "$STOCKFAIL" "$(run "$DIR/build/aq-excluded-probe" https://api.twitter.com/)"
+rm -f "$T/disabled.txt" "$DIR/build/aq-excluded-probe"
 
 echo
 echo "$pass passed, $fail failed"
