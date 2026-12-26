@@ -278,6 +278,14 @@ static int device_parse(const char *body, char out[DEVICE_VALUES][DEVICE_VALUE_M
         if (!endv) continue;
         size_t len = (size_t)(endv - v);
         if (!len || len >= DEVICE_VALUE_MAX) continue;
+        /* Only what the Foundation side accepts (aq_device_field): no control character,
+         * so a provider cannot fold a header of its own into the keychain request these
+         * values are injected into. No backslash either: an escaped value would be cut at
+         * the escape, and these values are base64, UUID and digit strings that need none. */
+        int bad = 0;
+        for (const char *p = v; p < endv; p++)
+            if ((unsigned char)*p < 0x20 || (unsigned char)*p == 0x7f || *p == '\\') { bad = 1; break; }
+        if (bad) continue;
         memcpy(out[i], v, len); out[i][len] = 0;
         found++;
     }
@@ -338,8 +346,17 @@ static int device_fetch_exec(const char *spec, char out[DEVICE_VALUES][DEVICE_VA
     }
     close(fds[0]);
     int status = 0;
-    if (eof) waitpid(pid, &status, 0);          /* output closed: the exit follows it */
-    else { kill(pid, SIGKILL); waitpid(pid, &status, 0); }   /* wedged, or overran the cap */
+    pid_t exited = 0;
+    if (eof) {
+        /* Output closed: the exit usually follows at once, but a closed stdout does not
+         * say the child has exited -- it may linger, or catch SIGTERM. So the exit is
+         * waited for only until the deadline, with a one-second grace when the output
+         * itself used the whole bound, and then enforced (PR #5 review, 2026-12-26). */
+        time_t exit_by = deadline;
+        if (exit_by <= time(NULL)) exit_by = time(NULL) + 1;
+        while ((exited = waitpid(pid, &status, WNOHANG)) == 0 && time(NULL) < exit_by) usleep(20000);
+    }
+    if (!exited) { kill(pid, SIGKILL); waitpid(pid, &status, 0); }   /* wedged, overran the cap, or would not exit */
     if (!eof || !WIFEXITED(status) || WEXITSTATUS(status) != 0) return 0;
     body[total] = 0;
     return device_parse(body, out);
@@ -980,6 +997,10 @@ CFURLRef WKExternalURLRewrite(CFURLRef url, CFMutableDictionaryRef headers) {
     char *before = cf_to_c(CFURLGetString(url));
     if (!before) return NULL;
 
+    // WebKit calls this from its networking threads, several at once. The rules lock covers
+    // the lookup and everything read from its result, as every other caller here does: a
+    // reload inside tf_redirects frees the arrays under a reader (PR #5 review, 2026-12-26).
+    tf_rules_lock();
     char *after = tf_apply_redirect(before);
     const char *effective = after ? after : before;
 
@@ -987,6 +1008,7 @@ CFURLRef WKExternalURLRewrite(CFURLRef url, CFMutableDictionaryRef headers) {
         const tf_headerrule *hr = match_headers(effective);
         if (hr) apply_header_rule(hr, headers, dict_header_set);
     }
+    tf_rules_unlock();
 
     CFURLRef result = NULL;
     if (after) {

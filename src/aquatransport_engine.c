@@ -749,7 +749,10 @@ static int client_cert_cb(SSL *ssl, X509 **px509, EVP_PKEY **ppkey) {
     if (!s) return 0;
     // Being called at all is a fact worth recording: the callback fires exactly when the
     // server's CertificateRequest arrives. Whether an identity is installed is a different
-    // question, and SSLGetClientCertificateState answers the first one.
+    // question, and SSLGetClientCertificateState answers the first one. This runs for
+    // clients only -- OpenSSL calls it from the client state machine alone
+    // (tls_prepare_client_certificate), and a server context's certificate is installed
+    // through SSL_use_certificate below -- so certReqSeen always means a client was asked.
     s->certReqSeen = 1;
     // The cert-request break suspends whatever identity is installed: stock pauses with
     // errSSLClientCertRequested whenever the server asks and the option is set, and the

@@ -14,10 +14,14 @@
 // Compile-time only: the hooks resolve every Secure Transport entry point with dlsym at
 // first call and never link against these, and on a 10.6 the hook for SSLCreateContext has
 // no call sites to rebind, which is the `absent` row in the hook table.
+// SSLProtocolSide's order matters and is Apple's: kSSLServerSide is 0, kSSLClientSide is 1.
+// Until 2026-12-26 this copy had them reversed, so a build against a 10.6 SDK -- the only
+// one that compiles this block -- would have taken every client's SSLCreateContext for a
+// server's (review of PR #5).
 #if !defined(__MAC_10_8)
 typedef enum {
-    kSSLClientSide = 0,
-    kSSLServerSide
+    kSSLServerSide = 0,
+    kSSLClientSide
 } SSLProtocolSide;
 typedef enum {
     kSSLStreamType = 0,
