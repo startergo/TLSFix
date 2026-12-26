@@ -1441,7 +1441,7 @@
 									<key>PATH_TYPE</key>
 									<integer>2</integer>
 									<key>PERMISSIONS</key>
-									<integer>509</integer>
+									<integer>493</integer>
 									<key>TYPE</key>
 									<integer>2</integer>
 									<key>UID</key>
@@ -1455,7 +1455,7 @@
 							<key>PATH_TYPE</key>
 							<integer>2</integer>
 							<key>PERMISSIONS</key>
-							<integer>509</integer>
+							<integer>493</integer>
 							<key>TYPE</key>
 							<integer>2</integer>
 							<key>UID</key>

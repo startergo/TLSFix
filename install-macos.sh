@@ -94,9 +94,24 @@ install)
     [ -f "$SRC/aquatransport_gsa.dylib" ] || rm -f "$LIBDIR/aquatransport_gsa.dylib"
     [ -f "$SRC/aquatransport_maps.dylib" ] || rm -f "$LIBDIR/aquatransport_maps.dylib"
     [ -f "$SRC/aquatransport_safari.dylib" ] || rm -f "$LIBDIR/aquatransport_safari.dylib"
-    [ -f "$SRC/aquatransport-anisette" ] ||
+    # The generator's socket job goes before its files: left loaded, launchd keeps the
+    # registration pointing at what is about to be gone, and starts the new executable the
+    # moment a later install puts it back -- before the framework is patched. By label as
+    # well as by path, as in the uninstall below, since on 10.9.5 the unload by path left
+    # the job loaded (2026-11-27).
+    [ -f "$SRC/aquatransport-anisette" ] || {
+      launchctl unload "$LIBDIR/org.aquatransport.anisette.plist" 2>/dev/null || true
+      launchctl remove org.aquatransport.anisette 2>/dev/null || true
       rm -f "$LIBDIR/aquatransport-anisette" "$LIBDIR/org.aquatransport.anisette.plist"
-    [ -f "$SRC/cloudtabs/aquatransport-cloudtabs-authorize" ] || rm -rf "$LIBDIR/cloudtabs"
+    }
+    # Safari's worker likewise: its job lives in the signed-in user's own session, where
+    # nothing else would take it out, and a job left there runs on against deleted files
+    # for as long as that session lasts. The helper removes the feature's private state
+    # too, which holds service credentials nothing left on the machine uses.
+    [ -f "$SRC/cloudtabs/aquatransport-cloudtabs-authorize" ] || {
+      "$DIR/packaging/safari-worker.sh" unregister
+      rm -rf "$LIBDIR/cloudtabs"
+    }
   fi
   for lib in $staged; do
     mv -f "$LIBDIR/$lib.new" "$LIBDIR/$lib"

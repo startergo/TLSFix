@@ -13,7 +13,12 @@ CONF="$DEST/config"
 KEEP="$DEST/.config-keep"
 if [ -d "$KEEP" ]; then
 	mkdir -p "$CONF"
-	if cp -p "$KEEP"/* "$CONF"/; then
+	# The directory's contents whole, dotfiles included, and an empty backup is nothing to
+	# lay back down rather than a failure: an administrator who removed every rule file
+	# has an empty config/ for preinstall.sh to lift out, and the defaults the payload just
+	# extracted are then what stays. (`"$KEEP"/*` would hand cp a literal * instead and fail
+	# the install over a restore that had nothing to do.)
+	if cp -pR "$KEEP"/. "$CONF"/; then
 		rm -rf "$KEEP"
 	else
 		# The backup is the only remaining copy of the admin's files, so it stays: nothing is

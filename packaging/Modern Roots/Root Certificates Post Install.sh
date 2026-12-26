@@ -16,6 +16,8 @@
 #      appended below. That file exists on 10.6 only; later systems keep their EV list
 #      elsewhere, and its absence makes step 3 a no-op.
 cd "$(dirname "$0")"
+# Roots that had to go into the system anchor set and could not; reported at the end.
+unanchored=""
 
 for cert in trust/*.pem
 do
@@ -28,10 +30,19 @@ do
 	# anchor set, and one combined check would skip the import the upgrade needs --
 	# the exact state the first EV failures were debugged in.
 	if ! in_keychain /System/Library/Keychains/SystemRootCertificates.keychain; then
-		# The system anchor set (piece 2). Failure is tolerated: where this keychain
-		# is not importable the EV plist will not exist either, and piece 1 remains
-		# what carries ordinary chains.
-		security import "$cert" -k /System/Library/Keychains/SystemRootCertificates.keychain 2>/dev/null || true
+		# The system anchor set (piece 2). Where this keychain is not importable the EV
+		# plist will not exist either (later systems keep their EV list elsewhere), and
+		# piece 1 remains what carries ordinary chains: that failure is tolerated. Where
+		# the plist does exist an EV chain may only anchor at a system root, so there an
+		# import that fails is remembered and reported at the end -- the EV digests would
+		# otherwise go in below while the root they name is absent, and EV connections
+		# would go on failing with CSSMERR_TP_INVALID_ANCHOR_CERT behind a postinstall
+		# that reported success.
+		if ! security import "$cert" -k /System/Library/Keychains/SystemRootCertificates.keychain 2>/dev/null; then
+			if [ -f /System/Library/Keychains/EVRoots.plist ]; then
+				unanchored="$unanchored $cert"
+			fi
+		fi
 	fi
 	if ! in_keychain /Library/Keychains/System.keychain; then
 		security -v add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$cert"
@@ -100,4 +111,13 @@ if changed:
 else:
     print "EVRoots.plist: already current"
 PYEOF
+fi
+
+# Piece 2 could not be done on the one system that needs it for EV, so the install is
+# not reported as a success: the root is in System.keychain (piece 1) and its EV digest is
+# in the plist (piece 3), but EV chains will not anchor until it is in the system anchor set.
+if [ -n "$unanchored" ]; then
+	echo "Could not import into SystemRootCertificates.keychain:$unanchored" >&2
+	echo "EV connections will fail with CSSMERR_TP_INVALID_ANCHOR_CERT until these roots are in the system anchor set; import them from this package's trust/ directory by hand, then run this script again." >&2
+	exit 1
 fi

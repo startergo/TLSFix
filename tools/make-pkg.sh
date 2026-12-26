@@ -53,14 +53,25 @@ cp "$STAGE/aquatransport.dylib" "$STAGE/aquatransport_engine.dylib" "$R/"
 # The local Anisette generator rides with the GSA module, which is what talks to it: the
 # executable 0755 and its job definition 0644, as the Packages-app project lays them down.
 # Its launchd job is registered by the bootstrap from where the plist is installed, so
-# nothing goes under /Library/LaunchDaemons for it.
-[ -f "$STAGE/aquatransport-anisette" ] && cp "$STAGE/aquatransport-anisette" "$R/"
-[ -f "$STAGE/org.aquatransport.anisette.plist" ] && cp "$STAGE/org.aquatransport.anisette.plist" "$R/"
+# nothing goes under /Library/LaunchDaemons for it. Both or neither: a generator without its
+# job definition is a stage that installs but can never be started, so `local:` requests
+# would go unanswered with nothing to say why. build-macos.sh stages the pair together, so
+# one without the other is a botched stage.
+if [ -f "$STAGE/aquatransport-anisette" ] || [ -f "$STAGE/org.aquatransport.anisette.plist" ]; then
+    [ -f "$STAGE/aquatransport-anisette" ] && [ -f "$STAGE/org.aquatransport.anisette.plist" ] ||
+        { echo "incomplete Anisette stage at $STAGE: the generator and its job definition go together"; exit 1; }
+    cp "$STAGE/aquatransport-anisette" "$STAGE/org.aquatransport.anisette.plist" "$R/"
+fi
 cp "$REPO/packaging/Default Configuration/disabled.txt" \
    "$REPO/packaging/Default Configuration/headers.txt" \
    "$REPO/packaging/Default Configuration/redirects.txt" "$R/config/"
-chmod 0755 "$W/root" "$R"
-chmod 0775 "$W/root/usr" "$W/root/usr/share" "$R/config"
+# /usr and /usr/share are the system's own directories, carried only so the BOM can name the
+# path, and Installer applies a BOM entry's mode to a directory that is already there: 0755,
+# or every install would make them group-writable. (The Packages project records 0775 for
+# both, and this script had been mirroring it.) config/ is the one directory an administrator
+# edits in, so that alone is root:admin 0775, as install-macos.sh lays it down.
+chmod 0755 "$W/root" "$W/root/usr" "$W/root/usr/share" "$R"
+chmod 0775 "$R/config"
 chmod 0644 "$R/"*.dylib
 chmod 0664 "$R/config/"*.txt
 [ -f "$R/aquatransport-anisette" ] && chmod 0755 "$R/aquatransport-anisette"
