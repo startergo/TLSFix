@@ -35,7 +35,8 @@ bash tools/test-safari-lazy.sh
 
 # The worker's Python: the bookmark model from the source, the rest from that runtime.
 for t in bookmark-model-test bookmark-state-test bookmark-wire-test cloudtabs-publish-test \
-         cloudtabs-setup-test history-sync-test cloudtabs-events-test cloudtabs-prompt-test; do
+         cloudtabs-setup-test history-sync-test cloudtabs-events-test cloudtabs-prompt-test \
+         cloudtabs-routing-test; do
     "$PY" -E -S -B "tools/$t.py"
 done
 echo "PASS: Safari syncing: every offline check"

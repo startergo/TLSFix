@@ -495,6 +495,18 @@ What to expect when switching to it:
 - **A missing helper is an error, not a fallback.** With `local:` configured and
   the service absent, sign-in stops with "The local Anisette service is
   unavailable". No other source is consulted.
+- **The broker also keeps pending verification sessions, for a flow this fork
+  does not run.** Upstream's work of 2026-11-30 (merged 2026-12-26) gave the
+  broker three more socket operations: an adapter may hand it the challenge a
+  `409` left, keyed by account and -- for iMessage -- by the exact request, and
+  a replacement authentication process may take it back and complete the sign-in
+  with the code alone. Upstream saw Mavericks replace the helper between password
+  and code. This fork's adapter keeps the challenge in the process that asked
+  (*Integration and authentication details*: the password with the code on the
+  end completes a sign-in from any process, which covers the replacement without
+  state), so it makes no use of the operations; `tools/pending-state-test.c`
+  and `anisette-ipc-test` cover them offline all the same. Porting the hand-off
+  into this adapter's flow is a change of its own.
 - Install or update, then reboot: the job is registered at boot, and the processes
   that load the GSA module must be restarted to pick up the new build.
 
