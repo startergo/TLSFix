@@ -327,8 +327,28 @@ check "session-state contract matches stock" "^identical$" \
 # the next context the allocator puts at its address must send a fresh context's ClientHello,
 # as it does on the stock stack, and so must a live context while many others are released that
 # way. Nothing here uses the network.
-cx_stock=$("$RELEASECONTRACT" 2>&1 | grep -E '^  ')
-cx_eng=$(AQUATRANSPORT_DIR="$T" DYLD_INSERT_LIBRARIES="$D" "$RELEASECONTRACT" 2>&1 | grep -E '^  ')
+# Both answers are sampled, and the probe can fail to get the allocator to hand a released
+# context's address to a later one at all ("no later context at the released address"): that
+# is the sampling process's heap, not the stack under test, and on 10.9.5 it happened in
+# about one run in eight on each side on 2026-12-26 -- the stock side twice, the engine's
+# twice -- with a rarer run that stops short without saying so. Each side is therefore
+# sampled until it is whole: the probe's six cases (its table in tools/releasecontract.c).
+# A side that never gets there has its last output shown beside the verdict.
+cx_cases=6
+release_whole() { [ "$(printf '%s\n' "$1" | grep -c .)" -ge "$cx_cases" ]; }
+cx_stock=""; cx_eng=""; cx_raw_stock=""; cx_raw_eng=""
+for attempt in 1 2 3 4 5 6 7 8; do
+  release_whole "$cx_eng" || cx_raw_eng=$(AQUATRANSPORT_DIR="$T" DYLD_INSERT_LIBRARIES="$D" "$RELEASECONTRACT" 2>&1)
+  cx_eng=$(printf '%s\n' "$cx_raw_eng" | grep -E '^  ')
+  release_whole "$cx_stock" || cx_raw_stock=$("$RELEASECONTRACT" 2>&1)
+  cx_stock=$(printf '%s\n' "$cx_raw_stock" | grep -E '^  ')
+  release_whole "$cx_eng" && release_whole "$cx_stock" && break
+done
+if [ "$attempt" != 1 ]; then
+  echo "    (samples whole on attempt $attempt)"
+  release_whole "$cx_stock" || { echo "    stock probe never completed; its last output:"; printf '%s\n' "$cx_raw_stock" | sed 's/^/      /'; }
+  release_whole "$cx_eng" || { echo "    engine probe never completed; its last output:"; printf '%s\n' "$cx_raw_eng" | sed 's/^/      /'; }
+fi
 check "released-context contract matches stock" "^identical$" \
   "$([ -n "$cx_stock" ] && [ "$cx_stock" = "$cx_eng" ] && echo identical || echo differs)"
 [ "$cx_stock" = "$cx_eng" ] || diff <(echo "$cx_stock") <(echo "$cx_eng") | sed 's/^/        /'
