@@ -23,6 +23,9 @@ static NSData *data(NSString *s) { return [s dataUsingEncoding:NSUTF8StringEncod
     NSURLRequest *r=[self request]; NSString *host=[[r URL] host];
     if ([host isEqual:@"127.0.0.1"]) {
         providerCalls++;
+        /* The request a URL provider is documented to get, and nothing wider: a GET to the
+         * configured path, carrying no body and no credentials of its own. */
+        assert([[r HTTPMethod] isEqual:@"GET"] && ![r HTTPBody] && [[[r URL] path] isEqual:@"/anisette"]);
         assert(![r valueForHTTPHeaderField:@"Authorization"]);
         NSDictionary *h=[mode isEqual:@"missing"]?@{}:@{@"X-Apple-I-MD":@"otp",@"X-Apple-I-MD-M":@"machine",
             @"X-Apple-I-MD-LU":@"user",@"X-Apple-I-MD-RINFO":@"1",@"X-Mme-Device-Id":@"device"};

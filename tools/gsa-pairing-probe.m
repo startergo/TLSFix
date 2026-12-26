@@ -37,8 +37,21 @@ int main(int argc, char **argv) {
                 (long)[error code], [[error localizedDescription] UTF8String]);
         [pool drain]; return 1;
     }
+    /* What the adapter demands of a challenge before it will compute a proof against it
+     * (aq_password_login), less the proof itself, which needs the password this probe
+     * deliberately does not have. aq_exchange looks only at the HTTP status and at ec, so a
+     * reply carrying a Status of ec 0 and none of the below is not a pairing: the bounds are
+     * aq_srp_challenge's own. */
     NSData *salt = aq_data([challenge objectForKey:@"s"]), *B = aq_data([challenge objectForKey:@"B"]);
-    NSString *protocol = aq_string([challenge objectForKey:@"sp"]);
+    NSString *protocol = aq_string([challenge objectForKey:@"sp"]), *continuation = aq_string([challenge objectForKey:@"c"]);
+    id iterations = [challenge objectForKey:@"i"];
+    if (![iterations isKindOfClass:[NSNumber class]] || [iterations longLongValue] < 1 || [iterations longLongValue] > 1000000 ||
+        !continuation || (![protocol isEqual:@"s2k"] && ![protocol isEqual:@"s2k_fo"]) ||
+        ![salt length] || [salt length] > 1024 || ![B length] || [B length] > 256) {
+        fprintf(stderr, "init ANSWERED, but with no challenge a proof could be built from: "
+                        "no salt, server value, protocol, continuation or iteration count\n");
+        [pool drain]; return 1;
+    }
     printf("init ACCEPTED: a structured challenge (protocol %s, salt %lu bytes, server value %lu bytes)\n",
            [protocol UTF8String] ?: "?", (unsigned long)[salt length], (unsigned long)[B length]);
     [pool drain]; return 0;

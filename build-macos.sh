@@ -223,6 +223,15 @@ if [ "$GSA_OK" = 1 ]; then
   # probes. Only Safari's setup helper links through it; the generator needs nothing newer
   # than $SDK and keeps to it.
   EXEC_SYSROOT="$BUILD/exec-sysroot"
+  # The overlay is cached by its crt objects, so it is taken down when either SDK it was made
+  # from is no longer the one this run settled on: a checkout pointed at another 10.7-era or
+  # 10.6 SDK would otherwise link the setup helper against the previous SDK's headers,
+  # libraries and startup objects, and nothing would say so.
+  EXEC_SYSROOT_ID="gsa=$GSA_SDK sdk=$SDK"
+  if [ ! -f "$EXEC_SYSROOT/.aquatransport-sdks" ] ||
+     [ "$(cat "$EXEC_SYSROOT/.aquatransport-sdks" 2>/dev/null)" != "$EXEC_SYSROOT_ID" ]; then
+    rm -rf "$EXEC_SYSROOT"
+  fi
   if [ ! -f "$EXEC_SYSROOT/usr/lib/crt1.10.6.o" ]; then
     rm -rf "$EXEC_SYSROOT"; mkdir -p "$EXEC_SYSROOT/usr/lib"
     for f in "$GSA_SDK"/*; do ln -s "$f" "$EXEC_SYSROOT/$(basename "$f")"; done
@@ -236,6 +245,7 @@ if [ "$GSA_OK" = 1 ]; then
     for f in "$SDK"/usr/lib/crt*.o "$SDK"/usr/lib/bundle1.o "$SDK"/usr/lib/dylib1*.o; do
       [ -f "$f" ] && cp "$f" "$EXEC_SYSROOT/usr/lib/"
     done
+    printf '%s\n' "$EXEC_SYSROOT_ID" > "$EXEC_SYSROOT/.aquatransport-sdks"
   fi
 fi
 for a in "${ARCHS[@]}"; do

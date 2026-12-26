@@ -37,10 +37,18 @@ pass=0; fail=0
 # confusing result.
 #
 # The load command stores the path as a literal string, so the file's bytes answer this without
-# otool, which a stock 10.6 does not have.
+# otool, which a stock 10.6 does not have. It is a weak load command, and the library it names
+# is only a loader: with the engine gone -- an uninstall that stopped short, or one whose
+# files were removed by hand -- every process that loads Security still runs on the stock
+# stack, and these probes measure exactly what they claim to. So the installed load command
+# counts as a patch only while the engine it would load is there; the staged path always
+# does, since that is this build's own library.
 SECBIN=/System/Library/Frameworks/Security.framework/Versions/A/Security
-if LC_ALL=C grep -q -a -F "$T/aquatransport.dylib" "$SECBIN" 2>/dev/null ||
-   LC_ALL=C grep -q -a -F /usr/share/aquatransport/aquatransport.dylib "$SECBIN" 2>/dev/null; then
+stage_patched=0; installed_patched=0
+LC_ALL=C grep -q -a -F "$T/aquatransport.dylib" "$SECBIN" 2>/dev/null && stage_patched=1
+LC_ALL=C grep -q -a -F /usr/share/aquatransport/aquatransport.dylib "$SECBIN" 2>/dev/null && installed_patched=1
+if [ "$stage_patched" = 1 ] ||
+   { [ "$installed_patched" = 1 ] && [ -e /usr/share/aquatransport/aquatransport_engine.dylib ]; }; then
     echo "Security.framework is patched: the 'stock' probes would load the library and succeed."
     echo "uninstall first, then re-run:"
     echo '    bash "packaging/DMG Image/Uninstall.command"'

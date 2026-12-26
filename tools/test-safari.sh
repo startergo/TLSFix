@@ -16,9 +16,11 @@ CFLAGS=(-arch x86_64 -arch i386 -mmacosx-version-min=10.7 -Wall -Wno-deprecated-
 PY=/usr/bin/python2.7
 export PYTHONDONTWRITEBYTECODE=1
 
-# The bridge's source, compiled into tests that include it. These three carry their own
-# tf_flag, so the configuration object is not linked with them.
-for t in bookmark-file-test cloudtabs-sheet-test cloudtabs-snapshot-test; do
+# The bridge's source, compiled into tests that include it. These two carry their own
+# tf_flag, so the configuration object is not linked with them. cloudtabs-snapshot-test is a
+# third of the same kind, and tools/test-safari-tabs.sh below builds and runs it, with the
+# -fblocks it needs.
+for t in bookmark-file-test cloudtabs-sheet-test; do
     clang "${CFLAGS[@]}" "tools/$t.m" -framework AppKit -o "build/$t"
     arch -x86_64 "build/$t"
     arch -i386 "build/$t"
@@ -33,10 +35,11 @@ bash tools/test-cloudtabs-preferences.sh
 bash tools/test-cloudtabs-transport.sh
 bash tools/test-safari-lazy.sh
 
-# The worker's Python: the bookmark model from the source, the rest from that runtime.
-for t in bookmark-model-test bookmark-state-test bookmark-wire-test cloudtabs-publish-test \
-         cloudtabs-setup-test history-sync-test cloudtabs-events-test cloudtabs-prompt-test \
-         cloudtabs-routing-test; do
+# The worker's Python: the bookmark model from the source, the rest from that runtime. What
+# test-safari-tabs.sh has already run -- bookmark-state, cloudtabs-publish and history-sync
+# among them -- is not run a second time here.
+for t in bookmark-model-test bookmark-wire-test cloudtabs-setup-test \
+         cloudtabs-events-test cloudtabs-prompt-test cloudtabs-routing-test; do
     "$PY" -E -S -B "tools/$t.py"
 done
 echo "PASS: Safari syncing: every offline check"

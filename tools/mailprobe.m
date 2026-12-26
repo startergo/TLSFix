@@ -93,6 +93,13 @@ int main(int argc, char **argv) {
         a->host = @"imap.mail.me.com"; a->token = @"legacy-fixture-token";
         assert([response(clientFor(a)) isEqual:joined(@[@"123456789", @"123456789", @"legacy-fixture-token"])]);
         assert(providerCalls == 1);
+        /* The same six-field answer for a U-prefixed token: Apple issued E-prefixed ones
+         * through 2026-09-09 and U-prefixed ones from 2026-09-13, and the adapter reads both
+         * as the modern token that needs device data. */
+        a->token = @"U-fixture-token";
+        assert([response(clientFor(a)) isEqual:joined(@[@"123456789", @"123456789", @"U-fixture-token",
+            @"fixture-machine", @"fixture-otp", @"<fixture-client>"])]);
+        assert(providerCalls == 1);
         NSString *flags = [[NSString stringWithUTF8String:getenv("AQUATRANSPORT_DIR")] stringByAppendingPathComponent:@"flags.txt"];
         [NSThread sleepForTimeInterval:1.1]; // The shared config checks mtime once a second.
         assert([@"disable-icloud-gsa\n" writeToFile:flags atomically:YES encoding:NSUTF8StringEncoding error:NULL]);

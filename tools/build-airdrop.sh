@@ -13,13 +13,21 @@ find "$DIR/build/stage" -name .DS_Store -delete
 mkdir -p "$ST/airdrop"
 ARCHIVE="$DIR/deps/libev-4.33.tar.gz"
 [ "$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')" = 507eb7b8d1015fbec5b935f34ebed15bf346bed04a11ab82b8eee848c4205aea ]
-if [ ! -f "$BUILD/libev-4.33/.libs/libev.a" ]; then
+# AR/RANLIB pinned to Apple's, at configure and at make: a homebrew binutils shadows
+# /usr/bin/ar, and GNU ar pads archive members to even bytes, which the Apple linker
+# then rejects for 64-bit members ("not 8-byte aligned") when owl links. Same pin as
+# build-macos.sh's OpenSSL configure.
+LIBEV_AR=/usr/bin/ar; LIBEV_RANLIB=/usr/bin/ranlib
+# The archive is cached by the toolchain that made it, and not only by its presence: make
+# keeps an existing one whose objects are up to date, so a libev.a built before this pin
+# stands malformed for as long as it is left there. owl goes down with it -- its link rule
+# names only its objects, so a new archive does not relink it.
+if [ ! -f "$BUILD/libev-4.33/.libs/libev.a" ] ||
+   [ "$(cat "$BUILD/libev-toolchain" 2>/dev/null)" != "$LIBEV_AR $LIBEV_RANLIB" ]; then
+  rm -rf "$BUILD/libev-4.33" "$BUILD/owl/owl"
   tar xzf "$ARCHIVE" -C "$BUILD"
-  # AR/RANLIB pinned to Apple's, at configure and at make: a homebrew binutils shadows
-  # /usr/bin/ar, and GNU ar pads archive members to even bytes, which the Apple linker
-  # then rejects for 64-bit members ("not 8-byte aligned") when owl links. Same pin as
-  # build-macos.sh's OpenSSL configure.
-  (cd "$BUILD/libev-4.33"; AR=/usr/bin/ar RANLIB=/usr/bin/ranlib CFLAGS='-arch x86_64 -mmacosx-version-min=10.9 -O2' ./configure --disable-shared --enable-static > configure.log; make -j4 AR=/usr/bin/ar RANLIB=/usr/bin/ranlib > build.log)
+  (cd "$BUILD/libev-4.33"; AR="$LIBEV_AR" RANLIB="$LIBEV_RANLIB" CFLAGS='-arch x86_64 -mmacosx-version-min=10.9 -O2' ./configure --disable-shared --enable-static > configure.log; make -j4 AR="$LIBEV_AR" RANLIB="$LIBEV_RANLIB" > build.log)
+  printf '%s\n' "$LIBEV_AR $LIBEV_RANLIB" > "$BUILD/libev-toolchain"
 fi
 make -C "$DIR/deps/owl" BUILD="$BUILD/owl" \
   CFLAGS='-arch x86_64 -mmacosx-version-min=10.9 -Wall -Wextra -O2 -MMD -MP' \

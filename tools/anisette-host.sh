@@ -70,7 +70,7 @@ write_tunnel_plist() {
     <array>
         <string>/bin/bash</string>
         <string>-c</string>
-        <string>while true; do /usr/bin/ssh -N -R $PORT:127.0.0.1:$PORT -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o BatchMode=yes $SSH_HOST; sleep 10; done</string>
+        <string>while true; do /usr/bin/ssh -N -R $PORT:127.0.0.1:$PORT -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o BatchMode=yes -- '$SSH_HOST'; sleep 10; done</string>
     </array>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
@@ -85,6 +85,10 @@ install)
     # plist, so shell and XML metacharacters must be refused. Legitimate ssh
     # destinations that are safe there -- IPv6 literals, zone indices,
     # user@host -- stay allowed; the empty string is not a destination at all.
+    # What survives is quoted where the command uses it, and ssh's option
+    # parsing is ended before it: a value that still holds a space or a leading
+    # dash would otherwise arrive as several arguments -- a glob to expand, or
+    # an option of ssh's to honour -- rather than as the one destination.
     [ $# -ge 2 ] || { echo 'usage: anisette-host.sh install <ssh-host-or-alias>'; exit 1; }
     SSH_HOST="$2"
     case "$SSH_HOST" in

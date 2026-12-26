@@ -96,8 +96,17 @@ static SecIdentityRef load_identity(const char *p12path, const char *pass, SecKe
         if (items) CFRelease(items);
         return NULL;
     }
-    SecIdentityRef ident = (SecIdentityRef)CFRetain(CFArrayGetValueAtIndex(items, 0));
+    /* The array holds the identity and, when the .p12 carries a chain, the certificates
+     * beside it; which comes first is not promised. Take the identity by its type, so a
+     * re-ordered reply cannot hand SSLSetCertificate a certificate where an identity is
+     * wanted. */
+    SecIdentityRef ident = NULL;
+    for (CFIndex i = 0; i < CFArrayGetCount(items); i++) {
+        const void *item = CFArrayGetValueAtIndex(items, i);
+        if (CFGetTypeID(item) == SecIdentityGetTypeID()) { ident = (SecIdentityRef)CFRetain(item); break; }
+    }
     CFRelease(items);
+    if (!ident) { fprintf(stderr, "%s holds no identity\n", p12path); return NULL; }
     return ident;
 }
 

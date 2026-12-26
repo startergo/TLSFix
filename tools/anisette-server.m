@@ -189,10 +189,19 @@ int main(int argc, char **argv) {
             struct timeval tv = {5, 0};
             setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
             setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+            /* The headers also get one absolute deadline, which the per-recv timeout above is
+             * not: SO_RCVTIMEO starts again at every byte, so a client trickling them would
+             * hold this loop -- and, the server being single-threaded, every anisette request
+             * behind it -- for as long as it cared to. */
+            time_t deadline = time(NULL) + tv.tv_sec;
 
             char buf[8192];
             ssize_t got = 0;
             while (got < (ssize_t)(sizeof buf - 1)) {
+                time_t left = deadline - time(NULL);
+                if (left <= 0) break;
+                struct timeval remaining = {left, 0};
+                setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &remaining, sizeof remaining);
                 ssize_t n = recv(c, buf + got, sizeof buf - 1 - got, 0);
                 if (n <= 0) break;
                 got += n;

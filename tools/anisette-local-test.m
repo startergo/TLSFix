@@ -70,7 +70,9 @@ int main(void) {
     assert(application.location != NSNotFound);
     assert([aq_verification_identity(local) isEqual:[[akd substringToIndex:application.location] stringByAppendingString:
         @" <com.apple.AuthKit/1 (com.apple.dt.Xcode/3594.4.19)>"]]);
-    assert(aq_verification_identity(remote) == [remote objectForKey:@"X-MMe-Client-Info"]);
+    /* By value, as above: what reaches Apple is the string, so an equal one is the same
+     * answer even when a refactor hands back a copy rather than the dictionary's own. */
+    assert([aq_verification_identity(remote) isEqual:[remote objectForKey:@"X-MMe-Client-Info"]]);
     puts("PASS: local: without a service fails closed with the service's error and makes no request; the provider's own set reaches Apple as the machine it minted for");
     [pool drain]; return 0;
 }

@@ -51,6 +51,10 @@ _p = urlparse(SERVER)
 if _p.scheme == "http" and _p.hostname not in ("127.0.0.1", "localhost", "::1"):
     raise SystemExit("ANISERVER must be HTTPS, or plain HTTP only on loopback "
                      "(the request carries the reusable device identity)")
+# The same server over a WebSocket: only the scheme changes. A textual replace of the
+# letters "http" would rewrite them inside a host or a path too -- http://myhttpd:6969
+# would become ws://mywsd:6969 -- and the provisioning session would open elsewhere.
+WS_SERVER = _p._replace(scheme="wss" if _p.scheme == "https" else "ws").geturl()
 
 def lu(): return hashlib.sha256(IDENT).hexdigest()
 def devid(): return str(uuid.UUID(bytes=IDENT)).upper()
@@ -86,6 +90,21 @@ def http(method, url, body=None, hdrs=None, js=None):
         with urllib.request.urlopen(req, timeout=30) as r: return r.status, r.read()
     except urllib.error.HTTPError as e: return e.code, e.read()
 
+def apple_provisioning_url(url):
+    """The whitelist the adapter holds these two URLs to (aq_adi_url, in
+    src/mac/aquatransport_anisette.inc): HTTPS on gsa.apple.com, no port but 443,
+    no credentials, query or fragment, and a path under /grandslam/. The posts
+    carry this machine's identity headers, so a lookup naming anything else --
+    another host, or plain HTTP -- is not followed, whatever answered it."""
+    try:
+        p = urlparse(url)
+        port = p.port
+    except ValueError:
+        return False
+    return (p.scheme == "https" and p.hostname == "gsa.apple.com" and
+            port in (None, 443) and not (p.username or p.password or p.query or p.fragment)
+            and p.path.startswith("/grandslam/"))
+
 def plist_post(url, obj):
     body = plistlib.dumps(obj, fmt=plistlib.FMT_XML)
     status, data = http("POST", url, body, apple_headers())
@@ -97,11 +116,14 @@ async def main():
     if status != 200: raise RuntimeError(f"lookup {status}: {data[:200]}")
     urls = plistlib.loads(data)["urls"]
     start_url, end_url = urls["midStartProvisioning"], urls["midFinishProvisioning"]
+    for url in (start_url, end_url):
+        if not apple_provisioning_url(url):
+            raise RuntimeError(f"Apple returned an invalid device provisioning URL: {url!r}")
     print("provisioning urls ok")
 
     import websockets
     adi_pb = None
-    async with websockets.connect(SERVER.replace("http", "ws") + "/v3/provisioning_session") as ws:
+    async with websockets.connect(WS_SERVER + "/v3/provisioning_session") as ws:
         while True:
             msg = json.loads(await ws.recv())
             tag = msg.get("result")
