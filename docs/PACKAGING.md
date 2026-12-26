@@ -18,6 +18,7 @@ packaging/Package/AquaTransport.pkgproj   Packages-app project (the format autho
 packaging/Default Configuration/          default rule files shipped into config/
 packaging/Modern Roots/                   root certificates + their post-install script
 packaging/insert_dylib, preinstall.sh, postinstall.sh   the pkg's Scripts archive
+packaging/safari-worker.sh   Safari worker job's register/unregister (payload and Scripts)
 packaging/tap.pkg           optional tuntaposx tap kext (AirDrop radio dependency)
 ```
 
@@ -40,6 +41,7 @@ Everything the pkg can carry is staged under `build/stage/`:
 | `aquatransport.dylib`, `aquatransport_engine.dylib`, config defaults | always |
 | `aquatransport_gsa.dylib`, `aquatransport_maps.dylib` | a GC-capable compiler is available (see [ICLOUD.md](ICLOUD.md)) |
 | `aquatransport-anisette`, `org.aquatransport.anisette.plist` | the same, since only the GSA module's `local:` provider talks to it ([ICLOUD.md](ICLOUD.md)) |
+| `aquatransport_safari.dylib`, `cloudtabs/` (worker scripts, native bridge, setup helper, job definition) | the same; Safari's worker rides with the GSA module ([ICLOUD.md](ICLOUD.md), *Safari iCloud sync on Mavericks*) |
 | `aquatransport_airdrop.dylib`, `aquatransport-bootstrap`, `airdrop/` helpers, `airdrop/AirDropUI.bundle`, the bootstrap LaunchDaemon | `tools/build-airdrop.sh` ran (invoked automatically by `build-macos.sh`) |
 
 Each optional image rides along only when present, the same way
@@ -64,10 +66,16 @@ replaced atomically, so a reported success is never a half-written file.
 The committed template is a build, not a live artifact: it carries the payload of the
 day it was made, and goes on carrying it until the script is run again. Rebuilding after
 a change to the payload is therefore part of the change. The one in git is the
-2026-09-22 build: the loader, the engine, the GSA module and the rule files, and nothing
-else. An installer assembled from it as-is lacks the Maps module, the local Anisette
-generator, and the AirDrop payload with its UI bundle. The listing below shows which you
-have.
+2026-12-26 build (993ddc9), and it carries everything the table above lists: the loader,
+the engine, the GSA and Maps modules, the local Anisette generator with its job
+definition, the Safari bridge with its worker, the Cloud Tabs scripts with the native
+bridge, the setup helper and their job definition, the AirDrop payload with its UI
+bundle, the bootstrap with its LaunchDaemon plist, and the default rule files — 49
+files, 48 of them under `/usr/share/aquatransport`, per the BOM. An installer
+assembled from it as-is ships all of that. The next `make-pkg.sh` run rebuilds
+it from whatever `build/stage/` holds, so a stage made without the GC toolchain or
+without `build-airdrop.sh` yields a pkg without those parts; the listing below shows
+which you have.
 
 **Build from scratch: the Packages app.** Open
 `packaging/Package/AquaTransport.pkgproj` in [Packages](https://github.com/packagesdev/packages)
@@ -110,7 +118,36 @@ bash "packaging/DMG Image/Uninstall.command"
 
 The uninstaller is receipt-BOM-driven: it removes exactly what the pkg laid
 down (keeping the admin's rule files) and restores `Security.framework` from
-its backup. An install that never wrote a receipt (files copied by hand, or an
-interrupted pkg install) leaves the uninstaller nothing to enumerate — remove
-`/usr/share/aquatransport` and any `/Library/LaunchDaemons/org.aquatransport.*`
-by hand in that case.
+its backup. Around that core it does more than the BOM can describe, and
+deliberately leaves one thing alone. It also:
+
+- unloads the launchd jobs before their files go — the AirDrop radio's, the
+  bootstrap LaunchDaemon (whose plist is payload and goes with the rest), the
+  local Anisette generator's, by path and by label, and Safari's per-user
+  worker in every logged-in session. The worker's private state, which holds
+  service credentials, is deleted for every user at the same time;
+- removes `/usr/share/aquatransport/state`, the generator's runtime record,
+  which no receipt lists (Apple's own provisioning under `/Users/Shared/adi` is
+  Apple's and is left alone);
+- restores `EVRoots.plist` from the backup the Modern Roots postinstall took;
+- forgets both receipts, `Wowfunhappy.AquaTransport` and
+  `Wowfunhappy.AquaTransport.ModernRootCertificates`;
+- takes out the tuntaposx tap kext that some installs added by hand for the
+  AirDrop radio — its LaunchDaemon, `/Library/Extensions/tap.kext` and its
+  receipt — when it is there, and nothing when it is not.
+
+What it leaves on purpose is the Modern Roots certificates: every trust and
+distrust record the postinstall wrote into the system keychains stays put,
+trusted by the restored system framework and by anything else on the machine.
+Removing trusted roots is a decision for an administrator in Keychain Access,
+not one an uninstaller should make. An install that never wrote a receipt
+(files copied by hand, or an interrupted pkg install) leaves the uninstaller
+nothing to enumerate: it restores the framework, unloads the jobs, removes the
+bootstrap plist, says so and restarts — remove `/usr/share/aquatransport`
+(`state/` with it), the Safari worker's state under
+`~/Library/Application Support/AquaTransport/CloudTabs` and any tap kext by
+hand in that case. `sudo ./install-macos.sh uninstall` is the script install's
+reverse: it has no receipt to go by and removes its own list — the same kept
+rule files, the same `state/`, the same jobs — but it never installed the
+roots or the tap kext, so it touches neither, and it refuses outright without
+the framework backup.

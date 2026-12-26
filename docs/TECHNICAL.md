@@ -38,12 +38,17 @@ The build enforces three invariants, each guarding a failure that is silent at l
    processes of either architecture; the build refuses without both. A weak load command naming
    a library with no slice for the process is skipped in silence, so a build missing one would
    leave that architecture unpatched and say nothing.
-2. **Nothing exported but the one hook.** Loaded into another process by any mechanism, the
-   library must export nothing a host could bind to unawares: a naive link exports 9252
-   symbols, the whole `SSL_*`/`EVP_*` namespace among them, which would interpose those
-   names in the host. The single exception is the engine's `WKExternalURLRewrite`, which a
-   patched WebKit resolves by name on purpose (under *Rules*). Every other image exports
-   nothing, and the engine exports nothing else.
+2. **Nothing exported but what a caller resolves by name.** Loaded into another process by
+   any mechanism, the library must export nothing a host could bind to unawares: a naive link
+   exports 9252 symbols, the whole `SSL_*`/`EVP_*` namespace among them, which would interpose
+   those names in the host. Two exports are deliberate, and the build checks each list exactly,
+   per slice. The engine's `WKExternalURLRewrite` is one: a patched WebKit resolves it by name
+   on purpose (under *Rules*). The other is the Safari worker's native bridge,
+   `cloudtabs/aquatransport_cloudtabs_native.dylib` (since 2026-11-27), which exports exactly
+   `AQCloudTabsNativeCall` and `AQCloudTabsNativeFree`: the worker's Python opens it by path and
+   calls those two, no other image links against it, and the build fails on any further symbol
+   there as it does for the engine. Every other image exports nothing, and the engine exports
+   nothing else.
 3. **No post-10.6 libc imports.** `getentropy` is 10.12+; `strndup`, `strnlen`, `getline`,
    `getdelim` are 10.7+. They bind *lazily*, so the dylib loads fine and then kills the
    process on first use. OpenSSL is configured `--with-rand-seed=devrandom` to keep seeding
@@ -626,8 +631,9 @@ DNS, SNI and certificate validation against the rewritten host, and `http://` ru
 The same rules reach a WebKit that does its networking without CFNetwork. The engine
 exports one symbol, `WKExternalURLRewrite`, and the loader maps the engine globally so that
 a patched WebKit can find it by name. WebKit calls it with each outgoing request's URL and
-header dictionary, and it applies the redirect and header rules to them. It is the one
-permitted export (see the invariants above), and without such a WebKit it has no caller.
+header dictionary, and it applies the redirect and header rules to them. It is the only
+export the engine is permitted (see the invariants above), and without such a WebKit it has
+no caller.
 
 ### How the rewriter works, and why it is pure C
 
