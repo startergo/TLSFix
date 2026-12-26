@@ -294,18 +294,30 @@ Pieces:
    B0:B1:73:0E:CB:C7:FF:45:05:14:2C:49:F1:29:5E:6E:DA:6B:CA:ED:7E:2C:68:C5:BE:91:B5:A1:10:01:F0:24
    ```
 
+   Both procedures below run as one subshell that stops at its first failed check, in a
+   private directory `mktemp` makes and the subshell removes on exit, and install only a
+   file written there: a predictable path under `/tmp`, checked and then installed by
+   `sudo`, is one a local user can swap in between (PR #5 review). The fingerprint
+   comparison is made by the shell, not by eye.
+
    Prefer the published copy: `www.apple.com` chains to DigiCert Global Root G2,
    which Ubuntu ships, so `curl` authenticates the download on its own, and the
-   fingerprint is a second gate. A mismatch stops the procedure here:
+   fingerprint is a second gate:
 
    ```sh
-   curl -fL https://www.apple.com/appleca/AppleIncRootCertificate.cer -o /tmp/AppleRootCA.cer
-   openssl x509 -inform der -in /tmp/AppleRootCA.cer -out /tmp/apple-root-ca.crt
-   openssl x509 -in /tmp/apple-root-ca.crt -noout -subject -fingerprint -sha256
+   (
+   set -e
+   d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+   curl -fL https://www.apple.com/appleca/AppleIncRootCertificate.cer -o "$d/AppleRootCA.cer"
+   openssl x509 -inform der -in "$d/AppleRootCA.cer" -out "$d/apple-root-ca.crt"
+   openssl x509 -in "$d/apple-root-ca.crt" -noout -subject
    # subject=C=US, O=Apple Inc., OU=Apple Certification Authority, CN=Apple Root CA
-   # sha256 Fingerprint=B0:B1:73:0E:CB:C7:FF:45:05:14:2C:49:F1:29:5E:6E:DA:6B:CA:ED:7E:2C:68:C5:BE:91:B5:A1:10:01:F0:24
-   sudo install -m 0644 /tmp/apple-root-ca.crt /usr/local/share/ca-certificates/apple-root-ca.crt
+   [ "$(openssl x509 -in "$d/apple-root-ca.crt" -noout -fingerprint -sha256)" =
+     "sha256 Fingerprint=B0:B1:73:0E:CB:C7:FF:45:05:14:2C:49:F1:29:5E:6E:DA:6B:CA:ED:7E:2C:68:C5:BE:91:B5:A1:10:01:F0:24" ] ||
+     { echo "not Apple Root CA's fingerprint: stopping before anything is installed"; exit 1; }
+   sudo install -m 0644 "$d/apple-root-ca.crt" /usr/local/share/ca-certificates/apple-root-ca.crt
    sudo update-ca-certificates
+   )
    ```
 
    If apple.com is unreachable, the chain `gsa.apple.com` serves carries the same
@@ -315,16 +327,22 @@ Pieces:
    served chain has been shown to verify under that root and nothing else:
 
    ```sh
-   d=$(mktemp -d)
+   (
+   set -e
+   d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
    echo | openssl s_client -connect gsa.apple.com:443 -servername gsa.apple.com -showcerts 2>/dev/null \
      | sed -n "/BEGIN CERTIFICATE/,/END CERTIFICATE/p" > "$d/chain.pem"
    (cd "$d" && awk '/BEGIN/{n++} n>0{print > ("cert" n ".pem")}' chain.pem)
-   openssl x509 -in "$d/cert3.pem" -noout -subject -fingerprint -sha256
-   # the subject and the fingerprint above, or stop: a missing cert3.pem means Apple
-   # stopped sending the whole chain, and cert2.pem is not a root
-   openssl verify -CAfile "$d/cert3.pem" -untrusted "$d/cert2.pem" "$d/cert1.pem"   # cert1.pem: OK
+   [ -f "$d/cert3.pem" ] || { echo "Apple did not send the whole chain (no third certificate): stopping"; exit 1; }
+   openssl x509 -in "$d/cert3.pem" -noout -subject
+   # subject=C=US, O=Apple Inc., OU=Apple Certification Authority, CN=Apple Root CA
+   [ "$(openssl x509 -in "$d/cert3.pem" -noout -fingerprint -sha256)" =
+     "sha256 Fingerprint=B0:B1:73:0E:CB:C7:FF:45:05:14:2C:49:F1:29:5E:6E:DA:6B:CA:ED:7E:2C:68:C5:BE:91:B5:A1:10:01:F0:24" ] ||
+     { echo "not Apple Root CA's fingerprint: stopping before anything is installed"; exit 1; }
+   openssl verify -CAfile "$d/cert3.pem" -untrusted "$d/cert2.pem" "$d/cert1.pem"   # cert1.pem: OK, or the subshell stops here
    sudo install -m 0644 "$d/cert3.pem" /usr/local/share/ca-certificates/apple-root-ca.crt
    sudo update-ca-certificates
+   )
    ```
 
    Apple Root CA is valid until 2035-02-09; nothing in this step changes before
