@@ -113,8 +113,12 @@ static NSData *aq_send(AQGSAProtocol *owner, NSMutableURLRequest *req, NSHTTPURL
     while (!wire->done && [deadline timeIntervalSinceNow] > 0)
         [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.05]];
     [c cancel]; [c release];
+    /* Whatever came back is reported, success or not: aq_adi_request tells "no answer at
+     * all" from "answered, then the body failed" by the response beside the error, and the
+     * 24-hour cooldown depends on that distinction (PR #5 review, 2026-12-26). */
+    if (response) *response = wire->response;
     if (!wire->done || wire->failure || !wire->response) { *error = wire->failure ?: aq_error(15, @"Device provisioning timed out or returned no response."); return nil; }
-    *response = wire->response; return wire->body;
+    return wire->body;
 }
 #define AQ_ANISETTE_WORKER 1
 #include "aquatransport_anisette.inc"

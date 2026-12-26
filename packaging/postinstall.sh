@@ -41,7 +41,18 @@ fi
 
 if [[ -e "$SECURITY_BIN.original" ]]
 then
-	# Already installed
+	# Already installed: an upgrade. The payload has just replaced the generator's executable
+	# under a broker that may be running, which would go on serving the old code until the
+	# restart; the job is taken down and laid back down, so the next `local:` request starts
+	# the new binary. Only where the job is loaded, which means a previous install already
+	# patched the framework, so a request arriving now is carried by the engine rather than
+	# refused on the stock stack in the second before the patch (2026-11-26). By label as
+	# well as by path, since on 10.9.5 the unload by path left this job loaded.
+	if launchctl list org.aquatransport.anisette >/dev/null 2>&1 && [ -f "$DEST/org.aquatransport.anisette.plist" ]; then
+		launchctl unload "$DEST/org.aquatransport.anisette.plist" >/dev/null 2>&1 || true
+		launchctl remove org.aquatransport.anisette >/dev/null 2>&1 || true
+		launchctl load "$DEST/org.aquatransport.anisette.plist" >/dev/null 2>&1 || true
+	fi
 	exit 0
 fi
 

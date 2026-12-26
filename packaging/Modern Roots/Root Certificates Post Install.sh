@@ -112,6 +112,9 @@ else:
     print "EVRoots.plist: already current"
 PYEOF
 fi
+# The EV step's own status, kept: the `if` below returns 0 when no root was unanchored,
+# and a failed plist read, write or rename would then be reported as success too.
+status=$?
 
 # Piece 2 could not be done on the one system that needs it for EV, so the install is
 # not reported as a success: the root is in System.keychain (piece 1) and its EV digest is
@@ -121,3 +124,4 @@ if [ -n "$unanchored" ]; then
 	echo "EV connections will fail with CSSMERR_TP_INVALID_ANCHOR_CERT until these roots are in the system anchor set; import them from this package's trust/ directory by hand, then run this script again." >&2
 	exit 1
 fi
+exit $status

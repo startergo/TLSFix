@@ -90,20 +90,23 @@ install)
   # window between and pairs a stale module with the new engine. Completeness is the
   # marker -- a stage that lacks the engine and loader is a botched build whose install
   # falls back to the already-installed libraries, and those are not this run's to prune.
+  anisette_job=0
   if [ -f "$SRC/aquatransport.dylib" ] && [ -f "$SRC/aquatransport_engine.dylib" ]; then
     [ -f "$SRC/aquatransport_gsa.dylib" ] || rm -f "$LIBDIR/aquatransport_gsa.dylib"
     [ -f "$SRC/aquatransport_maps.dylib" ] || rm -f "$LIBDIR/aquatransport_maps.dylib"
     [ -f "$SRC/aquatransport_safari.dylib" ] || rm -f "$LIBDIR/aquatransport_safari.dylib"
-    # The generator's socket job goes before its files: left loaded, launchd keeps the
-    # registration pointing at what is about to be gone, and starts the new executable the
-    # moment a later install puts it back -- before the framework is patched. By label as
-    # well as by path, as in the uninstall below, since on 10.9.5 the unload by path left
-    # the job loaded (2026-11-27).
-    [ -f "$SRC/aquatransport-anisette" ] || {
-      launchctl unload "$LIBDIR/org.aquatransport.anisette.plist" 2>/dev/null || true
-      launchctl remove org.aquatransport.anisette 2>/dev/null || true
-      rm -f "$LIBDIR/aquatransport-anisette" "$LIBDIR/org.aquatransport.anisette.plist"
-    }
+    # The generator's socket job goes before its files change, whether or not a replacement
+    # is staged: a broker left loaded while its executable is replaced goes on serving the
+    # old code until the restart, and a job left registered after its files are gone points
+    # at nothing -- and would start the replacement the moment a later install puts it back,
+    # before the framework is patched. By label as well as by path, as in the uninstall
+    # below, since on 10.9.5 the unload by path left the job loaded (2026-11-27). Where a
+    # replacement is staged, the job is laid back down once the files are in place, so
+    # `local:` is served by the new broker from the first request (PR #5 review).
+    launchctl list org.aquatransport.anisette >/dev/null 2>&1 && anisette_job=1
+    launchctl unload "$LIBDIR/org.aquatransport.anisette.plist" 2>/dev/null || true
+    launchctl remove org.aquatransport.anisette 2>/dev/null || true
+    [ -f "$SRC/aquatransport-anisette" ] || rm -f "$LIBDIR/aquatransport-anisette" "$LIBDIR/org.aquatransport.anisette.plist"
     # Safari's worker likewise: its job lives in the signed-in user's own session, where
     # nothing else would take it out, and a job left there runs on against deleted files
     # for as long as that session lasts. The helper removes the feature's private state
@@ -116,6 +119,11 @@ install)
   for lib in $staged; do
     mv -f "$LIBDIR/$lib.new" "$LIBDIR/$lib"
   done
+  # The generator's job, laid back down over the new executable when it was loaded before
+  # (see the prune above). Socket-activated, so nothing starts until a request comes.
+  if [ "$anisette_job" = 1 ] && [ -f "$LIBDIR/org.aquatransport.anisette.plist" ]; then
+    launchctl load "$LIBDIR/org.aquatransport.anisette.plist" 2>/dev/null || true
+  fi
   # The optional AirDrop radio payload is staged by tools/build-airdrop.sh beside the
   # libraries; its LaunchDaemon is socket-activated, so nothing is loaded here.
   if [ -f "$SRC/aquatransport_airdrop.dylib" ]; then

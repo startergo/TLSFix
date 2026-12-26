@@ -20,10 +20,13 @@ STATE="Library/Application Support/AquaTransport/CloudTabs"
 # it to that user. Finder, the session's anchor process, stands for the session, so there is
 # nothing to run in for an account that is not logged in.
 in_user_session() {
-	local pid
-	pid=$(pgrep -u "$1" -x Finder | head -1)
+	local uid="$1" user="$2" pid
+	shift 2
+	# From here "$@" is the command alone: passed whole, it would carry the uid and the
+	# user as well, and sudo would take the uid for the program to run (PR #5 review).
+	pid=$(pgrep -u "$uid" -x Finder | head -1)
 	[ -n "$pid" ] || return 1
-	launchctl bsexec "$pid" sudo -u "$2" "$@"
+	launchctl bsexec "$pid" sudo -u "$user" "$@"
 }
 
 # The same in the signed-in user's session. Nothing to run in when the login window is

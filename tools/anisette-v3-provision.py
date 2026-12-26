@@ -48,9 +48,16 @@ IDENT = base64.b64decode(json.load(open(STATE))["adi_identifier"]) if os.path.ex
 
 from urllib.parse import urlparse
 _p = urlparse(SERVER)
-if _p.scheme == "http" and _p.hostname not in ("127.0.0.1", "localhost", "::1"):
-    raise SystemExit("ANISERVER must be HTTPS, or plain HTTP only on loopback "
-                     "(the request carries the reusable device identity)")
+# Every other scheme is refused rather than mapped: the WebSocket URL below changes only
+# the scheme, so a wss:// or an unsupported scheme would have gone out as plain ws://,
+# with the reusable identity in it (PR #5 review).
+if _p.scheme == "http":
+    if _p.hostname not in ("127.0.0.1", "localhost", "::1"):
+        raise SystemExit("ANISERVER must be HTTPS, or plain HTTP only on loopback "
+                         "(the request carries the reusable device identity)")
+elif _p.scheme != "https":
+    raise SystemExit("ANISERVER must be an https:// URL, or http:// on loopback; "
+                     "got %r" % (SERVER,))
 # The same server over a WebSocket: only the scheme changes. A textual replace of the
 # letters "http" would rewrite them inside a host or a path too -- http://myhttpd:6969
 # would become ws://mywsd:6969 -- and the provisioning session would open elsewhere.
