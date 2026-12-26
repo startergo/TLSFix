@@ -34,6 +34,11 @@ LIMIT = 4 * 1024 * 1024
 STATE = Path.home() / 'Library/Application Support/AquaTransport/CloudTabs'
 GATEWAY = 'https://gateway.icloud.com'
 
+def local_account(account):
+    if not isinstance(account,dict):return None
+    value=account.get('localAccountDSID') if 'localAccountDSID' in account else account.get('dsid')
+    return value if isinstance(value,text_type) and value else None
+
 
 def varint(n):
     if not isinstance(n, integer_types) or not 0 <= n < 1 << 64:
@@ -117,7 +122,12 @@ def one(message, field, default=None):
 
 
 def sub(message, field):
-    return parse(one(message, field, b''))
+    values = message.get(field, [])
+    if any(not isinstance(value, binary_type) for value in values):
+        raise ValueError('Invalid protobuf embedded message')
+    # Protobuf singular embedded-message fields merge repeated wire
+    # occurrences recursively; parsing their concatenation is equivalent.
+    return parse(b''.join(values))
 
 
 def text(message, field, default=''):
@@ -349,17 +359,36 @@ class CloudKit(object):
         return [one(parse(summary), 1) for summary in result.get(1, [])]
 
     def records(self, zone_identifier):
-        records, token = [], None
+        events,unused=self.record_changes(zone_identifier);records={}
+        for identifier,record in events:
+            if record is None:records.pop(identifier,None)
+            else:records[identifier]=record
+        return [records[identifier] for identifier in sorted(records)]
+
+    def record_changes(self,zone_identifier,token=None):
+        if not isinstance(zone_identifier,binary_type) or not zone_identifier or len(zone_identifier)>65536:
+            raise ValueError('Invalid CloudKit zone identifier')
+        if token is not None and (not isinstance(token,binary_type) or not token or len(token)>65536):
+            raise ValueError('Invalid CloudKit change token')
+        events=[]
         for page in range(1000):
             payload = pb((1, token), (2, zone_identifier), (4, 200), (5, 3), (6, pb((1, 0))), (7, 0))
             result = self.perform(213, payload, '/ckdatabase/api/client/record/sync', 'CKDFetchRecordZoneChangesOperation')
             for change in result.get(1, []):
-                record = one(parse(change), 5)
-                if record is not None:
-                    records.append(record)
+                envelope=parse(change);identifier=one(envelope,1);kind=one(envelope,4);record=one(envelope,5)
+                if not isinstance(identifier,binary_type) or not identifier or len(identifier)>65536:
+                    raise ValueError('CloudKit change omitted its record identifier')
+                if kind==2 and record is not None and one(parse(record),2)==identifier:
+                    events.append((identifier,record))
+                elif kind==3 and record is None:
+                    events.append((identifier,None))
+                else:
+                    raise ValueError('Unsupported CloudKit record change')
             next_token = one(result, 2)
             if one(result, 4) == 3:
-                return records
+                if not isinstance(next_token,binary_type) or not next_token or len(next_token)>65536:
+                    raise ValueError('CloudKit change fetch omitted its final token')
+                return events,next_token
             if not next_token or next_token == token:
                 raise RuntimeError('CloudKit pagination did not advance')
             token = next_token

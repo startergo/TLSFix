@@ -78,6 +78,9 @@ clang -arch x86_64 -mmacosx-version-min=10.7 $GSA_SDK tools/mailprobe.m -framewo
 # replies and with Apple's native routines replaced; and the socket client's framing and
 # error cases, against a fixture server on a scratch socket.
 clang -arch x86_64 -arch i386 -mmacosx-version-min=10.7 $GSA_SDK tools/anisette-state-test.c -o build/anisette-state-test
+# The broker's pending-verification store (upstream's, 2026-11-30): its bounds, expiry and
+# per-user isolation, checked on its own. This fork's adapter does not hand sessions to it yet.
+clang -arch x86_64 -arch i386 -mmacosx-version-min=10.7 $GSA_SDK tools/pending-state-test.c -o build/pending-state-test
 clang -arch x86_64 -arch i386 -mmacosx-version-min=10.7 $GSA_SDK -Wno-deprecated-declarations \
     -Ibuild/openssl/include tools/anisette-service-test.m build/openssl/lib/libcrypto.a \
     -framework Foundation -framework IOKit -o build/anisette-service-test
@@ -112,6 +115,7 @@ done
 for a in x86_64 i386; do
     arch -"$a" build/gsacrypto
     arch -"$a" build/anisette-state-test
+    arch -"$a" build/pending-state-test
     AQUATRANSPORT_DIR="$CONF" arch -"$a" build/anisette-service-test
     AQUATRANSPORT_DIR="$CONF" arch -"$a" build/anisette-ipc-test
     AQUATRANSPORT_DIR="$CONF/local" arch -"$a" build/anisette-local-test

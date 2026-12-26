@@ -59,6 +59,38 @@ static NSString *AQHistoryAccount(void) {
     NSString *account=AQBookAccount();if(!account)return nil;
     return AQBookPrivateFile([AQCloudTabsStateDirectory() stringByAppendingPathComponent:@"history-service-keys.plist"])?account:nil;
 }
+static NSDictionary *AQHistoryVisit(void *raw) {
+    if(!raw)return nil;Class wrapper=NSClassFromString(@"GlobalHistoryItemObjC");if(!wrapper)return nil;
+    id item=((id(*)(id,SEL,void*))objc_msgSend)([wrapper alloc],sel_registerName("initWithGlobalHistoryItem:"),raw);if(!item)return nil;
+    NSString *url=AQBookGet(item,"URLString"),*title=AQBookGet(item,"title");NSTimeInterval time=((double(*)(id,SEL))objc_msgSend)(item,sel_registerName("lastVisitedTimeInterval"));[item release];
+    if(![title isKindOfClass:[NSString class]])title=@"";NSURL *parsed=[url isKindOfClass:[NSString class]]?[NSURL URLWithString:url]:nil;NSString *scheme=[[parsed scheme] lowercaseString];
+    if(!isfinite(time)||![url length]||[url length]>131072||[title length]>65536||![@[@"http",@"https",@"ftp"] containsObject:scheme?:@""])return nil;
+    return @{@"URL":url,@"Title":title?:@"",@"Time":@(time),@"HTTPNonGet":@NO,@"LoadSuccessful":@YES};
+}
+typedef struct {void **buffer;unsigned capacity,size;} AQHistoryVector;
+typedef struct {CFStringRef name;const void *object;NSDictionary *information;} AQHistoryNotification;
+typedef struct {void **vtable;} AQHistoryNotificationObserver;
+static AQHistoryNotificationObserver AQHistoryObserver;static void *AQHistoryObserverVTable[3];static BOOL AQHistoryIncremental;
+static void AQHistoryObserverUnused(void *observer) {(void)observer;}
+static void AQHistoryObserverNotify(void *observer,const AQHistoryNotification *notification) {
+    (void)observer;if(!notification||![NSThread isMainThread]||![notification->information isKindOfClass:[NSDictionary class]])return;
+    NSValue *boxed=[notification->information objectForKey:@"HistoryItemsKey"];AQHistoryVector *vector=[boxed isKindOfClass:[NSValue class]]?[boxed pointerValue]:NULL;
+    if(!vector||vector->size>10000||(!vector->buffer&&vector->size))return;BOOL removed=CFEqual(notification->name,CFSTR("HistoryItemsWereRemovedNotification"));
+    NSMutableArray *add=[NSMutableArray array],*remove=[NSMutableArray array];
+    for(unsigned i=0;i<vector->size;i++){NSDictionary *visit=AQHistoryVisit(vector->buffer[i]);if(!visit)continue;if(removed)[remove addObject:[visit objectForKey:@"URL"]];else[add addObject:visit];}
+    NSString *account=AQHistoryAccount();if(!account||(!add.count&&!remove.count))return;
+    NSString *name=[NSString stringWithFormat:@"history-local-%@.plist",[[NSUUID UUID] UUIDString]];
+    if(AQHistoryWrite(name,@{@"Version":@1,@"Account":account,@"Add":add,@"Remove":remove}))[AQSafariTabsAdapter requestHistoryRefresh];
+}
+static void AQHistoryStartIncrementalEvents(void) {
+    if(AQHistoryIncremental)return;
+    void *(*shared)(void)=AQSafariLocalSymbol("__ZN6Safari18NotificationCenter6sharedEv");
+    void (*add)(void*,void*,const void*,const void*)=AQSafariLocalSymbol("__ZN6Safari18NotificationCenter11addObserverEPNS_20NotificationObserverERKNS_2CF6StringEPKNS_18NotificationObjectE");
+    if(!shared||!add)return;void *center=shared();if(!center)return;
+    AQHistoryObserverVTable[0]=(void*)AQHistoryObserverUnused;AQHistoryObserverVTable[1]=(void*)AQHistoryObserverUnused;AQHistoryObserverVTable[2]=(void*)AQHistoryObserverNotify;AQHistoryObserver.vtable=AQHistoryObserverVTable;
+    CFStringRef added=CFSTR("HistoryItemsWereAddedNotification"),removed=CFSTR("HistoryItemsWereRemovedNotification"),title=CFSTR("HistoryItemTitleDidChangeNotification");
+    add(center,&AQHistoryObserver,&added,NULL);add(center,&AQHistoryObserver,&removed,NULL);add(center,&AQHistoryObserver,&title,NULL);AQHistoryIncremental=YES;
+}
 static NSDictionary *AQHistorySnapshot(void) {
     NSString *account=AQHistoryAccount();void *history=AQGlobalHistory();if(!account || !history)return nil;
     static void (*enumerate)(void *,void (^)(void *));static BOOL tried;
@@ -66,14 +98,10 @@ static NSDictionary *AQHistorySnapshot(void) {
     if(!enumerate)return nil;Class wrapper=NSClassFromString(@"GlobalHistoryItemObjC");if(!wrapper)return nil;
     NSMutableDictionary *entries=[NSMutableDictionary dictionary];NSTimeInterval cutoff=[[NSDate date] timeIntervalSinceReferenceDate]-30*24*60*60;
     enumerate(history,^(void *raw){
-        if(entries.count>=10000 || !raw)return;id item=((id(*)(id,SEL,void*))objc_msgSend)([wrapper alloc],sel_registerName("initWithGlobalHistoryItem:"),raw);if(!item)return;
-        NSString *url=AQBookGet(item,"URLString"),*title=AQBookGet(item,"title");NSTimeInterval time=((double(*)(id,SEL))objc_msgSend)(item,sel_registerName("lastVisitedTimeInterval"));
-        if(![title isKindOfClass:[NSString class]])title=@"";
-        NSURL *parsed=[url isKindOfClass:[NSString class]]?[NSURL URLWithString:url]:nil;NSString *scheme=[[parsed scheme] lowercaseString];
-        if(time>=cutoff && isfinite(time) && [url length]<=131072 && [title length]<=65536 && [@[@"http",@"https",@"ftp"] containsObject:scheme?:@""]) {
-            NSDictionary *old=[entries objectForKey:url];if(!old || time>[[old objectForKey:@"Time"] doubleValue])[entries setObject:@{@"URL":url,@"Title":title?:@"",@"Time":@(time),@"HTTPNonGet":@NO,@"LoadSuccessful":@YES} forKey:url];
+        if(entries.count>=10000 || !raw)return;NSDictionary *visit=AQHistoryVisit(raw);NSTimeInterval time=[[visit objectForKey:@"Time"] doubleValue];NSString *url=[visit objectForKey:@"URL"];
+        if(visit&&time>=cutoff) {
+            NSDictionary *old=[entries objectForKey:url];if(!old || time>[[old objectForKey:@"Time"] doubleValue])[entries setObject:visit forKey:url];
         }
-        [item release];
     });
     NSArray *values=[[entries allValues] sortedArrayUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"Time" ascending:NO],[NSSortDescriptor sortDescriptorWithKey:@"URL" ascending:YES]]];
     NSMutableArray *digestRows=[NSMutableArray array];for(NSDictionary *entry in values)[digestRows addObject:@[[entry objectForKey:@"URL"],[entry objectForKey:@"Title"],[entry objectForKey:@"Time"]]];
@@ -89,24 +117,50 @@ static NSArray *AQHistoryRawItemsForURLs(NSSet *wanted) {
     enumerate(history,^(void *raw){if(!raw)return;id item=((id(*)(id,SEL,void*))objc_msgSend)([wrapper alloc],sel_registerName("initWithGlobalHistoryItem:"),raw);NSString *url=AQBookGet(item,"URLString");if([wanted containsObject:url])[result addObject:[NSValue valueWithPointer:raw]];[item release];});
     return result;
 }
+static NSDictionary *AQHistoryItemDictionary(NSDictionary *entry) {
+    NSString *url=[entry objectForKey:@"URL"],*title=[entry objectForKey:@"Title"];NSNumber *time=[entry objectForKey:@"Time"];
+    if(![url isKindOfClass:[NSString class]]||![title isKindOfClass:[NSString class]]||![time isKindOfClass:[NSNumber class]])return nil;
+    // displayTitle is Safari's formatted menu-title cache. Leave it absent so
+    // Safari computes its native URL fallback and center truncation on demand.
+    NSMutableDictionary *dictionary=[NSMutableDictionary dictionaryWithObjectsAndKeys:url,@"",title,@"title",[NSString stringWithFormat:@"%.6f",[time doubleValue]],@"lastVisitedDate",@1,@"visitCount",@[@1],@"D",nil];
+    if([[entry objectForKey:@"HTTPNonGet"] boolValue])[dictionary setObject:@YES forKey:@"lastVisitWasHTTPNonGet"];
+    if(![[entry objectForKey:@"LoadSuccessful"] boolValue])[dictionary setObject:@YES forKey:@"lastVisitWasFailure"];
+    return dictionary;
+}
 static BOOL AQHistoryApplyOperations(NSArray *additions,NSArray *removals) {
     void *history=AQGlobalHistory();if(!history)return NO;
-    static void (*create)(void **,void *);static void (*add)(void *,void *);static void (*remove)(void *,void *);static void (*deref)(void *);static id (*sharedObjC)(void);static BOOL tried;
+    static void (*create)(void **,void *);static void (*add)(void *,void *);static void (*remove)(void *,void *);static void (*deref)(void *);static void (*updateTitle)(void *,void *,void *);static id (*sharedObjC)(void);static BOOL tried;
     if(!tried){tried=YES;create=AQSafariLocalSymbol("__ZN6Safari17GlobalHistoryItem6createERKNS_2CF10DictionaryE");add=AQSafariLocalSymbol("__ZN6Safari13GlobalHistory8addItemsERKN3WTF6VectorIPNS_17GlobalHistoryItemELm0ENS1_15CrashOnOverflowEEE");remove=AQSafariLocalSymbol("__ZN6Safari13GlobalHistory11removeItemsERKN3WTF6VectorIPNS_17GlobalHistoryItemELm0ENS1_15CrashOnOverflowEEE");deref=AQSafariLocalSymbol("__ZN3WTF20ThreadSafeRefCountedIN6Safari17GlobalHistoryItemEE5derefEv");sharedObjC=AQSafariLocalSymbol("__ZN6Safari13GlobalHistory10sharedObjCEv");}
-    if(!create||!add||!remove||!deref||!sharedObjC)return NO;
+    if(!updateTitle)updateTitle=AQSafariLocalSymbol("__ZN6Safari13GlobalHistory11updateTitleERKNS_2CF6StringES4_");
+    if(!create||!add||!remove||!deref||!sharedObjC||!updateTitle)return NO;
     NSSet *removeURLs=[NSSet setWithArray:removals];NSArray *rawRemovals=AQHistoryRawItemsForURLs(removeURLs);if(!rawRemovals)return NO;
     if(rawRemovals.count){void **buffer=calloc(rawRemovals.count,sizeof(void*));if(!buffer)return NO;for(NSUInteger i=0;i<rawRemovals.count;i++)buffer[i]=[[rawRemovals objectAtIndex:i] pointerValue];struct{void **buffer;unsigned capacity,size;}vector={buffer,(unsigned)rawRemovals.count,(unsigned)rawRemovals.count};remove(history,&vector);free(buffer);}
+    NSMutableSet *addURLs=[NSMutableSet set];for(NSDictionary *entry in additions)if([entry objectForKey:@"URL"])[addURLs addObject:[entry objectForKey:@"URL"]];
+    NSArray *existing=AQHistoryRawItemsForURLs(addURLs);if(!existing)return NO;
+    NSMutableDictionary *visitsByURL=[NSMutableDictionary dictionary];for(NSValue *value in existing){NSDictionary *visit=AQHistoryVisit([value pointerValue]);if(visit)[visitsByURL setObject:visit forKey:[visit objectForKey:@"URL"]];}
     NSMutableArray *owned=[NSMutableArray array];
     for(NSDictionary *entry in additions) {
-        NSString *url=[entry objectForKey:@"URL"],*title=[entry objectForKey:@"Title"];NSNumber *time=[entry objectForKey:@"Time"];
-        if(![url isKindOfClass:[NSString class]]||![title isKindOfClass:[NSString class]]||![time isKindOfClass:[NSNumber class]])return NO;
-        NSMutableDictionary *dictionary=[NSMutableDictionary dictionaryWithObjectsAndKeys:url,@"",title,@"title",title,@"displayTitle",[NSString stringWithFormat:@"%.6f",[time doubleValue]],@"lastVisitedDate",@1,@"visitCount",@[@1],@"D",nil];
-        if([[entry objectForKey:@"HTTPNonGet"] boolValue])[dictionary setObject:@YES forKey:@"lastVisitWasHTTPNonGet"];
-        if(![[entry objectForKey:@"LoadSuccessful"] boolValue])[dictionary setObject:@YES forKey:@"lastVisitWasFailure"];
+        NSDictionary *dictionary=AQHistoryItemDictionary(entry);if(!dictionary)return NO;
+        NSString *url=[entry objectForKey:@"URL"],*title=[entry objectForKey:@"Title"];NSDictionary *previous=[visitsByURL objectForKey:url];
+        if(previous && fabs([[entry objectForKey:@"Time"] doubleValue]-[[previous objectForKey:@"Time"] doubleValue])<=0.11){
+            // Updating the existing item preserves visit counts, dates and
+            // autocomplete metadata, and invalidates Safari's menu-title cache.
+            CFStringRef nativeTitle=(CFStringRef)title,nativeURL=(CFStringRef)url;updateTitle(history,&nativeTitle,&nativeURL);continue;
+        }
         CFDictionaryRef wrapper=(CFDictionaryRef)dictionary;void *item=NULL;create(&item,&wrapper);if(!item){for(NSValue *value in owned)deref([value pointerValue]);return NO;}[owned addObject:[NSValue valueWithPointer:item]];
     }
     if(owned.count){void **buffer=calloc(owned.count,sizeof(void*));if(!buffer){for(NSValue *value in owned)deref([value pointerValue]);return NO;}for(NSUInteger i=0;i<owned.count;i++)buffer[i]=[[owned objectAtIndex:i] pointerValue];struct{void **buffer;unsigned capacity,size;}vector={buffer,(unsigned)owned.count,(unsigned)owned.count};add(history,&vector);free(buffer);for(NSValue *value in owned)deref([value pointerValue]);}
     id wrapper=sharedObjC();if(wrapper&&[wrapper respondsToSelector:sel_registerName("savePendingChangesBeforeTermination")])AQBookVoid(wrapper,"savePendingChangesBeforeTermination");return YES;
+}
+static BOOL AQHistoryRollback(NSDictionary *snapshot,NSArray *additions,NSArray *removals) {
+    NSMutableSet *addedURLs=[NSMutableSet set];NSMutableArray *restore=[NSMutableArray array];
+    for(NSDictionary *entry in additions)if([entry objectForKey:@"URL"])[addedURLs addObject:[entry objectForKey:@"URL"]];
+    for(NSDictionary *entry in [snapshot objectForKey:@"Entries"]){
+        NSString *url=[entry objectForKey:@"URL"];
+        if([addedURLs containsObject:url] || [removals containsObject:url])[restore addObject:entry];
+        [addedURLs removeObject:url];
+    }
+    return AQHistoryApplyOperations(restore,[addedURLs allObjects]);
 }
 @interface AQSafariHistoryAdapter : NSObject
 + (void)startEvents;
@@ -119,7 +173,7 @@ static void AQHistoryUpdated(CFNotificationCenterRef center,void *observer,CFStr
 @implementation AQSafariHistoryAdapter
 + (void)startEvents {
     if(![NSThread isMainThread]){[self performSelectorOnMainThread:@selector(startEvents) withObject:nil waitUntilDone:NO];return;}
-    if(!AQHistoryAccount())return;if(!AQHistoryStarted){AQHistoryStarted=YES;NSString *name=[NSString stringWithFormat:@"org.aquatransport.history.updated.%u",getuid()];CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,AQHistoryUpdated,(CFStringRef)name,NULL,CFNotificationSuspensionBehaviorDeliverImmediately);}
+    if(!AQHistoryAccount())return;if(!AQHistoryStarted){AQHistoryStarted=YES;NSString *name=[NSString stringWithFormat:@"org.aquatransport.history.updated.%u",getuid()];CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,AQHistoryUpdated,(CFStringRef)name,NULL,CFNotificationSuspensionBehaviorDeliverImmediately);AQHistoryStartIncrementalEvents();}
     [self nativeChanged];[self applyIncoming];
 }
 + (void)nativeChanged {
@@ -129,7 +183,10 @@ static void AQHistoryUpdated(CFNotificationCenterRef center,void *observer,CFStr
 + (void)capture {
     if(AQHistoryApplying)return;NSDictionary *snapshot=AQHistorySnapshot();if(!snapshot)return;NSDictionary *old=AQHistoryRead(@"local-history.plist");
     if([[old objectForKey:@"Token"] isEqual:[snapshot objectForKey:@"Token"]])return;
-    if(AQHistoryWrite(@"local-history.plist",snapshot))[AQSafariTabsAdapter requestRefresh];
+    if(AQHistoryWrite(@"local-history.plist",snapshot)){
+        AQHistoryWrite(@"local-history-meta.plist",@{@"Version":@1,@"Account":[snapshot objectForKey:@"Account"],@"DeviceID":[snapshot objectForKey:@"DeviceID"],@"Token":[snapshot objectForKey:@"Token"],@"Incremental":@(AQHistoryIncremental)});
+        [AQSafariTabsAdapter requestHistoryRefresh];
+    }
 }
 + (void)applyIncoming {
     if(![NSThread isMainThread]||AQHistoryApplying)return;NSString *account=AQHistoryAccount();NSDictionary *plan=AQHistoryRead(@"history-incoming.plist");
@@ -145,11 +202,15 @@ static void AQHistoryUpdated(CFNotificationCenterRef center,void *observer,CFStr
             backup=[NSData dataWithContentsOfFile:path];if(!backup.length)[NSException raise:@"AQHistoryModel" format:@"Native History backup unavailable"];
             if(!AQHistoryApplyOperations(add,remove))[NSException raise:@"AQHistoryModel" format:@"Native History import failed"];
             NSDictionary *after=AQHistorySnapshot();NSMutableDictionary *afterByURL=[NSMutableDictionary dictionary];for(NSDictionary *entry in [after objectForKey:@"Entries"])[afterByURL setObject:entry forKey:[entry objectForKey:@"URL"]];
-            for(NSDictionary *entry in add){NSDictionary *actual=[afterByURL objectForKey:[entry objectForKey:@"URL"]];if(!actual){[ignored addObject:[entry objectForKey:@"URL"]];continue;}if([[actual objectForKey:@"Time"] doubleValue]+0.11<[[entry objectForKey:@"Time"] doubleValue]){AQHistoryWrite(@"history-native-diagnostic.plist",@{@"Transaction":transaction,@"Mismatch":@"addition-time",@"ExpectedCount":@(add.count),@"ActualCount":@(afterByURL.count)});[NSException raise:@"AQHistoryModel" format:@"Native History imported an older visit time"];}}
+            for(NSDictionary *entry in add){
+                NSDictionary *actual=[afterByURL objectForKey:[entry objectForKey:@"URL"]];if(!actual){[ignored addObject:[entry objectForKey:@"URL"]];continue;}
+                if([[actual objectForKey:@"Time"] doubleValue]+0.11<[[entry objectForKey:@"Time"] doubleValue]){AQHistoryWrite(@"history-native-diagnostic.plist",@{@"Transaction":transaction,@"Mismatch":@"addition-time",@"ExpectedCount":@(add.count),@"ActualCount":@(afterByURL.count)});[NSException raise:@"AQHistoryModel" format:@"Native History imported an older visit time"];}
+                if(![[actual objectForKey:@"Title"] isEqual:[entry objectForKey:@"Title"]]){AQHistoryWrite(@"history-native-diagnostic.plist",@{@"Transaction":transaction,@"Mismatch":@"addition-title"});[NSException raise:@"AQHistoryModel" format:@"Native History did not apply the imported title"];}
+            }
             for(NSString *url in remove)if([afterByURL objectForKey:url]){AQHistoryWrite(@"history-native-diagnostic.plist",@{@"Transaction":transaction,@"Mismatch":@"removal",@"ExpectedCount":@(remove.count),@"ActualCount":@(afterByURL.count)});[NSException raise:@"AQHistoryModel" format:@"Native History retained a removed visit"];}
             applied=YES;reason=@"";
-        }@catch(NSException *exception){NSMutableDictionary *diagnostic=[[AQHistoryRead(@"history-native-diagnostic.plist") mutableCopy] autorelease];if(!diagnostic)diagnostic=[NSMutableDictionary dictionary];[diagnostic setObject:transaction forKey:@"Transaction"];[diagnostic setObject:[exception name]?:@"native-exception" forKey:@"Exception"];if([[exception name] isEqual:@"AQHistoryModel"])[diagnostic setObject:[exception reason]?:@"" forKey:@"Reason"];AQHistoryWrite(@"history-native-diagnostic.plist",diagnostic);NSMutableArray *addedURLs=[NSMutableArray array],*restore=[NSMutableArray array];for(NSDictionary *entry in add)if([entry objectForKey:@"URL"])[addedURLs addObject:[entry objectForKey:@"URL"]];for(NSDictionary *entry in [snapshot objectForKey:@"Entries"])if([remove containsObject:[entry objectForKey:@"URL"]])[restore addObject:entry];AQHistoryApplyOperations(restore,addedURLs);applied=NO;reason=@"native-error";}@finally{AQHistoryApplying=NO;}
+        }@catch(NSException *exception){NSMutableDictionary *diagnostic=[[AQHistoryRead(@"history-native-diagnostic.plist") mutableCopy] autorelease];if(!diagnostic)diagnostic=[NSMutableDictionary dictionary];[diagnostic setObject:transaction forKey:@"Transaction"];[diagnostic setObject:[exception name]?:@"native-exception" forKey:@"Exception"];if([[exception name] isEqual:@"AQHistoryModel"])[diagnostic setObject:[exception reason]?:@"" forKey:@"Reason"];AQHistoryWrite(@"history-native-diagnostic.plist",diagnostic);AQHistoryRollback(snapshot,add,remove);applied=NO;reason=@"native-error";}@finally{AQHistoryApplying=NO;}
     }
-    [self capture];NSString *token=[AQHistorySnapshot() objectForKey:@"Token"]?:@"";AQHistoryWrite(@"history-ack.plist",@{@"Version":@1,@"Account":account,@"Transaction":transaction,@"Applied":@(applied),@"Reason":reason,@"Token":token,@"Ignored":ignored});[AQSafariTabsAdapter requestRefresh];
+    [self capture];NSString *token=[AQHistorySnapshot() objectForKey:@"Token"]?:@"";AQHistoryWrite(@"history-ack.plist",@{@"Version":@1,@"Account":account,@"Transaction":transaction,@"Applied":@(applied),@"Reason":reason,@"Token":token,@"Ignored":ignored});[AQSafariTabsAdapter requestHistoryRefresh];
 }
 @end

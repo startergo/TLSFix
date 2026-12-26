@@ -72,8 +72,10 @@ static void safari_preferences_install(void) {
     const char *process=getprogname();
     /* On Mavericks the service switch runs in the Internet Accounts pane's own service: on
      * 10.9.5 AOSUI.framework, where MMBookmarksService lives, was mapped in
-     * com.apple.preferences.internetaccounts.remoteservice and nowhere else. */
-    if(!process || (strcmp(process,"System Preferences") && strcmp(process,"com.apple.preferences.icloud.remoteservice") &&
+     * com.apple.preferences.internetaccounts.remoteservice and nowhere else. Upstream reached
+     * the same list from its Internet Accounts pane work (2026-12-03). */
+    if(!process || (strcmp(process,"System Preferences") &&
+                    strcmp(process,"com.apple.preferences.icloud.remoteservice") &&
                     strcmp(process,"com.apple.preferences.internetaccounts.remoteservice")) ||
        uname(&os) || atoi(os.release)!=13 || tf_flag("disable-safari-cloudtabs")) return;
     _dyld_register_func_for_add_image(preferences_image);

@@ -46,6 +46,10 @@ rm -f "$BUILD/gsa-gc-check.o"
 LS_SRC="$BUILD/src/openssl-$OPENSSL_VERSION"
 LS_OUT="$BUILD/openssl"
 TARBALL="$DIR/deps/openssl-$OPENSSL_VERSION.tar.gz"
+OPENSSL_OPTIONS=(no-shared no-tests no-docs no-apps no-legacy no-engine no-atexit
+                 AR=/usr/bin/ar RANLIB=/usr/bin/ranlib --with-rand-seed=devrandom)
+OPENSSL_CONFIG_ID="version=$OPENSSL_VERSION min=$MIN options=${OPENSSL_OPTIONS[*]} i386=-DBROKEN_CLANG_ATOMICS"
+OPENSSL_CONFIG_STAMP="$LS_OUT/.aquatransport-config"
 
 # The i386 slice cannot link against the default SDK: its libSystem.tbd has no i386 members,
 # and the link dies on plain libc ("symbol(s) not found for architecture i386" -- _time,
@@ -121,11 +125,22 @@ fi
 
 [ -f "$TARBALL" ] || { echo "missing vendored dependency: $TARBALL"; exit 1; }
 
-# ---- 1. OpenSSL (cached; delete build/openssl to force a rebuild) ----------
+# ---- 1. OpenSSL (cached by its complete AquaTransport configuration) -------
 #
 # 3.5 is the current LTS, supported to 2030-04. The engine needs a TLS library that still
 # negotiates TLS 1.0, so that a legacy server stock Secure Transport can reach stays
 # reachable through the engine; OpenSSL does at security level 0.
+#
+# OpenSSL is embedded in dylibs loaded into multithreaded host applications. Their exit()
+# handlers run while other host threads may still be inside AquaTransport, so an automatic
+# OPENSSL_cleanup would race live TLS work. Process exit reclaims all of these process-lifetime
+# allocations; no-atexit is therefore both the safe and the useful ownership model here.
+if [ ! -f "$OPENSSL_CONFIG_STAMP" ] ||
+   [ "$(cat "$OPENSSL_CONFIG_STAMP" 2>/dev/null)" != "$OPENSSL_CONFIG_ID" ]; then
+  # These directories contain only generated dependency output. Keeping an archive configured
+  # with the old options would make a source change appear to build while shipping old code.
+  rm -rf "$LS_OUT" "$BUILD/ossl-x86_64" "$BUILD/ossl-i386"
+fi
 if [ ! -f "$LS_OUT/lib/libssl.a" ] || [ ! -f "$LS_OUT/lib/libcrypto.a" ]; then
   echo "==> building OpenSSL $OPENSSL_VERSION (min $MIN)"
   mkdir -p "$BUILD/src"
@@ -148,9 +163,7 @@ if [ ! -f "$LS_OUT/lib/libssl.a" ] || [ ! -f "$LS_OUT/lib/libcrypto.a" ]; then
       # in PATH, and GNU ar writes archives with even-byte member padding that the Apple
       # linker then rejects for 64-bit members ("64-bit mach-o member not 8-byte aligned").
       ( cd "$BUILD/ossl-$a" && perl "$LS_SRC/Configure" "$target" \
-          no-shared no-tests no-docs no-apps no-legacy no-engine \
-          AR=/usr/bin/ar RANLIB=/usr/bin/ranlib \
-          --with-rand-seed=devrandom \
+          "${OPENSSL_OPTIONS[@]}" \
           -mmacosx-version-min="$MIN" -O2 -fPIC $extra > configure.log 2>&1 )
       echo "    compile $a"
       ( cd "$BUILD/ossl-$a" && make -j4 AR=/usr/bin/ar RANLIB=/usr/bin/ranlib build_libs > build.log 2>&1 )
@@ -169,15 +182,22 @@ if [ ! -f "$LS_OUT/lib/libssl.a" ] || [ ! -f "$LS_OUT/lib/libcrypto.a" ]; then
   # They agree across our two targets, so either arch's generated set will do.
   cp -R "$LS_SRC/include/"* "$LS_OUT/include/"
   cp -R "$BUILD/ossl-${ARCHS[0]}/include/"* "$LS_OUT/include/"
+  printf '%s\n' "$OPENSSL_CONFIG_ID" > "$OPENSSL_CONFIG_STAMP"
   echo "    OpenSSL ready"
 else
   echo "==> OpenSSL $OPENSSL_VERSION already built (cached)"
 fi
+for a in "${ARCHS[@]}"; do
+  grep -q 'define OPENSSL_NO_ATEXIT' "$BUILD/ossl-$a/include/openssl/configuration.h" || {
+    echo "FATAL: cached OpenSSL $a was not configured with no-atexit"; exit 1;
+  }
+done
 
 # ---- 2. the dylib ----------------------------------------------------------
 echo "==> building aquatransport.dylib (min $MIN)"
-SRCS=("$DIR/src/aquatransport_engine.c" "$DIR/src/mac/aquatransport_hooks_mac.c" "$DIR/src/mac/aquatransport_config.c"
-      "$DIR/src/mac/aquatransport_airdrop.c" "$DIR/src/mac/aquatransport_maps.c" "$DIR/src/mac/aquatransport_safari.c" "$DIR/src/mac/aquatransport_rewrite.c" "$DIR/src/mac/aquatransport_trust_mac.c" "$DIR/src/mac/aquatransport_cfhook.c" "$DIR/deps/fishhook/fishhook.c")
+SRCS=("$DIR/src/mac/aquatransport_eap_client.c" "$DIR/src/aquatransport_engine.c" "$DIR/src/mac/aquatransport_hooks_mac.c" "$DIR/src/mac/aquatransport_config.c"
+      "$DIR/src/mac/aquatransport_airdrop.c" "$DIR/src/mac/aquatransport_maps.c" "$DIR/src/mac/aquatransport_safari.c" "$DIR/src/mac/aquatransport_rewrite.c" "$DIR/src/mac/aquatransport_trust_mac.c" "$DIR/src/mac/aquatransport_cfhook.c"
+      "$DIR/deps/fishhook/fishhook.c")
 OBJDIR="$BUILD/obj"; rm -rf "$OBJDIR"; mkdir -p "$OBJDIR"
 : > "$BUILD/nothing.exp"
 # The engine exports exactly one symbol: the URL-rewrite hook a patched WebKit resolves by name.
@@ -219,6 +239,7 @@ if [ "$GSA_OK" = 1 ]; then
   fi
 fi
 for a in "${ARCHS[@]}"; do
+  bash "$DIR/tools/build-eap-methods.sh" "$a" "$MIN"
   objs=()
   for src in "${SRCS[@]}"; do
     o="$OBJDIR/$(basename "${src%.c}")-$a.o"
@@ -244,7 +265,7 @@ for a in "${ARCHS[@]}"; do
   # present by construction, so the rework buys nothing observed.
   clang -arch "$a" -mmacosx-version-min="$MIN" -isysroot "$SDK" -dynamiclib -o "$out" \
     -install_name /usr/share/aquatransport/aquatransport_engine.dylib \
-    "${objs[@]}" "$LS_OUT/lib/libssl.a" "$LS_OUT/lib/libcrypto.a" \
+    "${objs[@]}" "$BUILD/eap-methods/$a/libaquatransport_eap.a" "$LS_OUT/lib/libssl.a" "$LS_OUT/lib/libcrypto.a" \
     -Wl,-framework,Security -Wl,-framework,CoreFoundation \
     -Wl,-exported_symbols_list,"$BUILD/engine.exp"
   slices+=("$out")
@@ -292,7 +313,7 @@ for a in "${ARCHS[@]}"; do
       -c "$DIR/src/mac/aquatransport_anisette_service.m" -o "$aobj"
     aout="$OBJDIR/aquatransport-anisette-$a"
     clang -arch "$a" -mmacosx-version-min=10.7 -isysroot "$SDK" "$aobj" \
-      "$LS_OUT/lib/libcrypto.a" -framework Foundation -framework IOKit \
+      "$LS_OUT/lib/libcrypto.a" -framework Foundation -framework IOKit -lproc \
       -Wl,-exported_symbols_list,"$BUILD/nothing.exp" -o "$aout"
     anisette_slices+=("$aout")
     # The Maps module rides the same GC toolchain and 10.7-era SDK Foundation as GSA.
@@ -470,6 +491,19 @@ if [ -f "$ST/aquatransport_safari.dylib" ]; then
     { echo "FATAL: Safari bridge does not support Objective-C garbage collection"; exit 1; }
   echo "    Safari: GC-compatible, deployment target 10.7"
 fi
+# Every image embedding OpenSSL must inherit the build's process-lifetime ownership. Checking
+# the shipped images, rather than only a generated header, also catches a stale or foreign
+# archive accidentally linked into one component. OPENSSL_cleanup may remain as unused local
+# code; an atexit import is the evidence that automatic process-exit cleanup can be registered.
+for img in aquatransport_engine.dylib aquatransport_gsa.dylib aquatransport-anisette cloudtabs/aquatransport-cloudtabs-authorize cloudtabs/aquatransport_cloudtabs_native.dylib; do
+  for a in "${ARCHS[@]}"; do
+    if "$NM" -arch "$a" -u "$ST/$img" 2>/dev/null | tr -d ' ' | grep -qx '_atexit'; then
+      echo "FATAL: $img $a imports atexit; embedded OpenSSL must be built with no-atexit"
+      exit 1
+    fi
+  done
+done
+echo "    OpenSSL images: no automatic atexit cleanup"
 if [ -f "$ST/cloudtabs/aquatransport_cloudtabs_native.dylib" ]; then
   # The one image besides the engine that is allowed an export: the two entry points the
   # worker's Python resolves by name. Nothing else, and nothing post-Lion imported.

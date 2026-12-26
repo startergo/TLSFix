@@ -402,6 +402,17 @@ static NSString *aq_device_field(id value) {
         [s rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location == NSNotFound ? s : nil;
 }
 
+/* An account's numeric identifier (DsPrsId) as Apple sends it, as a number or a string:
+ * digits only, and short. Upstream's, ported 2026-12-26 for the Safari setup helper, which
+ * checks the signed-in account against the one the Mac's own account store names; this
+ * adapter's own exchange does not call it. */
+__attribute__((unused))
+static NSString *aq_account_identifier(id value) {
+    NSString *identifier = [value isKindOfClass:[NSNumber class]] ? [value stringValue] : aq_string(value);
+    return [identifier length] <= 32 &&
+        [identifier rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet]].location == NSNotFound ? identifier : nil;
+}
+
 /* The local generator's client side: a Unix socket to the root broker that runs Apple's own
  * AOSKit/CoreADI as the requesting user, so that a sandboxed client needs no access to
  * Apple's on-disk provisioning. It defines aq_adi_routing and the AQNativeAnisette class
