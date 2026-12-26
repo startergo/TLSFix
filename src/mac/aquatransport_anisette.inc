@@ -252,9 +252,13 @@ static NSDictionary *aq_adi_headers(AQGSAProtocol *owner, NSString *device, int 
              * the handshake to gsa.apple.com, and that one unanswered request held the
              * machine out of iCloud for a day. A network that is not up yet at login fails
              * the same way. What Apple answered still waits. */
+            /* aq_send now reports a response it received even when the body failed, so
+             * this is an attempt Apple truly never saw -- and only those get the record
+             * back (PR #5 review, 2026-12-26). */
             if (*error && [*error code] == AQ_ADI_NO_ANSWER && [record objectForKey:@"lastAttempt"]) {
                 [record removeObjectForKey:@"lastAttempt"];
-                aq_adi_save(fd, record);
+                if (!aq_adi_save(fd, record))
+                    syslog(LOG_ERR, "AquaTransport could not clear the device provisioning attempt in its record; the next attempt waits 24 hours (adapter 18)");
             }
             return nil;
         }

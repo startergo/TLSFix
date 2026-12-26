@@ -202,10 +202,13 @@ static NSData *aq_send(AQGSAProtocol *owner, NSMutableURLRequest *req, NSHTTPURL
     while (!wire->done && ![owner isStopped] && [deadline timeIntervalSinceNow] > 0)
         [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
     [c cancel]; [c release];
+    /* Whatever came back is reported, success or not: a caller that has to tell "no answer
+     * at all" from "answered, then the body failed" reads the response beside the error,
+     * and the device provisioning cooldown depends on that distinction (PR #5 review). */
+    if (response) *response = wire->response;
     if (!wire->done) { *error = aq_error([owner isStopped] ? NSUserCancelledError : NSURLErrorTimedOut, @"Authentication cancelled or timed out."); return nil; }
     if (wire->failure) { *error = wire->failure; return nil; }
     if (!wire->response) { *error = aq_error(3, @"Missing HTTP response."); return nil; }
-    if (response) *response = wire->response;
     return wire->body;
 }
 
@@ -235,6 +238,18 @@ static NSDictionary *aq_remote_anisette(AQGSAProtocol *owner, NSMutableURLReques
     return aq_json_anisette(d, error);
 }
 
+/* The helper's last stderr lines go to the system log when it fails: a wrapper's own
+ * diagnosis -- an ssh refusal, a missing key -- is otherwise lost with the pipe. */
+static void aq_log_helper_stderr(NSData *errNote) {
+    if (!errNote || ![errNote length]) return;
+    NSString *s = [[NSString alloc] initWithData:errNote encoding:NSUTF8StringEncoding];
+    if (!s) s = [[[NSString alloc] initWithData:errNote encoding:NSISOLatin1StringEncoding] autorelease];
+    if (!s) return;
+    syslog(LOG_NOTICE, "AquaTransport anisette helper stderr: %s",
+        [[s stringByReplacingOccurrencesOfString:@"\n" withString:@" | "] UTF8String]);
+    [s release];
+}
+
 /* A local helper named by an exec: line in gsa-anisette-url.txt replaces the
  * HTTP provider: the adapter launches it, reads the same JSON dictionary from
  * stdout, and applies the same field whitelist. The helper is an absolute
@@ -251,25 +266,43 @@ static NSDictionary *aq_exec_anisette(AQGSAProtocol *owner, NSString *cmd, NSErr
     }
     NSTask *task = [[[NSTask alloc] init] autorelease];
     NSPipe *pipe = [NSPipe pipe];
+    NSPipe *errPipe = [NSPipe pipe];
     [task setLaunchPath:cmd];
     [task setArguments:[NSArray array]];
     [task setStandardOutput:pipe];
-    [task setStandardError:pipe];   /* stderr and stdout share the cap; the JSON parser rejects anything before it */
+    /* stderr has a pipe of its own: a wrapper that logs there (ssh's "Permission denied",
+     * for one) must not corrupt the JSON on stdout. Its last lines are kept, bounded, for
+     * the system log when the helper fails (PR #5 review, 2026-12-26). */
+    [task setStandardError:errPipe];
     [task setEnvironment:[NSDictionary dictionary]];
     @try { [task launch]; }
     @catch (NSException *e) { *error = aq_error(10, @"The anisette helper could not be launched."); return nil; }
 
     NSMutableData *out = [[[NSMutableData alloc] initWithCapacity:4096] autorelease];
-    __block BOOL done = NO;
-    dispatch_semaphore_t eof = dispatch_semaphore_create(0);
+    NSMutableData *errNote = [[[NSMutableData alloc] init] autorelease];
+    __block BOOL done = NO, overflow = NO;
+    dispatch_semaphore_t eof = dispatch_semaphore_create(0), errEof = dispatch_semaphore_create(0);
     [[pipe fileHandleForReading] setReadabilityHandler:^(NSFileHandle *h) {
         NSData *chunk = [h availableData];
         if ([chunk length]) {
             if ([out length]+[chunk length] <= 64*1024) [out appendData:chunk];
+            else overflow = YES;          /* over the cap is a failure, never a truncation */
         } else {
             [h setReadabilityHandler:nil];
             done = YES;
             dispatch_semaphore_signal(eof);
+        }
+    }];
+    [[errPipe fileHandleForReading] setReadabilityHandler:^(NSFileHandle *h) {
+        NSData *chunk = [h availableData];
+        if ([chunk length]) {
+            @synchronized (errNote) {
+                NSUInteger room = 1024 - [errNote length];
+                if (room) [errNote appendData:[chunk subdataWithRange:NSMakeRange(0, MIN([chunk length], room))]];
+            }
+        } else {
+            [h setReadabilityHandler:nil];
+            dispatch_semaphore_signal(errEof);
         }
     }];
     /* Wait in slices so a cancelled request is noticed immediately instead of
@@ -287,6 +320,7 @@ static NSDictionary *aq_exec_anisette(AQGSAProtocol *owner, NSString *cmd, NSErr
     }
     if (!complete) {
         [[pipe fileHandleForReading] setReadabilityHandler:nil];
+        [[errPipe fileHandleForReading] setReadabilityHandler:nil];
         [task terminate];
         /* terminate is SIGTERM; a helper that handles or ignores it would
          * otherwise hang waitUntilExit past every bound. */
@@ -294,22 +328,29 @@ static NSDictionary *aq_exec_anisette(AQGSAProtocol *owner, NSString *cmd, NSErr
         while ([task isRunning] && [grace timeIntervalSinceNow] > 0) usleep(50000);
         if ([task isRunning]) kill([task processIdentifier], SIGKILL);
     }
-    /* The readability handler is gone in both paths -- it removed itself at
-     * EOF, or the block above removed it -- so nothing signals after this. */
+    /* The readability handlers are gone in both paths -- they removed themselves at
+     * EOF, or the block above removed them -- so nothing signals after this. */
     dispatch_release(eof);
     @try { [task waitUntilExit]; } @catch (NSException *e) {}
+    /* stderr's EOF can land a moment after the exit; give it that moment. */
+    dispatch_semaphore_wait(errEof, dispatch_time(DISPATCH_TIME_NOW, 200LL*NSEC_PER_MSEC));
+    dispatch_release(errEof);
     if (!complete) {
+        aq_log_helper_stderr(errNote);
         *error = stopped ? aq_error(NSUserCancelledError, @"Sign-in cancelled.")
                          : aq_error(11, @"The anisette helper timed out."); return nil;
     }
     int status = [task terminationStatus];
-    if (status != 0) {
-        *error = aq_error(11, [NSString stringWithFormat:@"The anisette helper exited with status %d.", status]); return nil;
+    if (status != 0 || overflow || [out length] == 0) {
+        aq_log_helper_stderr(errNote);
+        if (status) *error = aq_error(11, [NSString stringWithFormat:@"The anisette helper exited with status %d.", status]);
+        else if (overflow) *error = aq_error(11, @"The anisette helper returned more than 64 KiB.");
+        else *error = aq_error(11, @"The anisette helper did not return usable data.");
+        return nil;
     }
-    if ([out length] == 0 || [out length] > 64*1024) {
-        *error = aq_error(11, @"The anisette helper did not return usable data."); return nil;
-    }
-    return aq_json_anisette(out, error);
+    NSDictionary *headers = aq_json_anisette(out, error);
+    if (!headers) aq_log_helper_stderr(errNote);
+    return headers;
 }
 
 /* The V3 provider holds the machine identity on THIS machine: a 16-byte
@@ -571,8 +612,15 @@ static NSMutableURLRequest *aq_apple_request(NSString *url, NSDictionary *header
     NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
     [r setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
     [r setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Accept"];
-    [r setValue:@"akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0" forHTTPHeaderField:@"User-Agent"];
-    [r setValue:AQClient forHTTPHeaderField:@"X-Mme-Client-Info"];
+    /* The defaults describe this machine, the way upstream's adapter's do, and a provider's
+     * set replaces them wherever it names the identity: a request whose envelope says one
+     * device while its one-time password was minted for another is dropped at Apple's edge
+     * with a bare 503 (*When sign-in fails at its first step*). Until 2026-12-26 the defaults
+     * were a fixed MacBookPro13,2 under Xcode with a Mojave-era akd, which stood whenever a
+     * set carried no identity of its own; they remain only as the fallback for a host the
+     * helpers cannot describe (PR #5 review). */
+    [r setValue:aq_akd_user_agent() ?: @"akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0" forHTTPHeaderField:@"User-Agent"];
+    [r setValue:aq_client_info() ?: AQClient forHTTPHeaderField:@"X-Mme-Client-Info"];
     for (NSString *k in headers) if (aq_copied(k, NO)) [r setValue:[headers objectForKey:k] forHTTPHeaderField:k];
     return r;
 }
